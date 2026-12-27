@@ -21,6 +21,10 @@ option(SINTERUI_BUILD_SHARED "Build Sinter UI as a shared library instead of sta
 option(SINTERUI_ENABLE_METRICS "Compile the debug instrumentation counters into the library" OFF)
 option(SINTERUI_EMBED_FONT "Embed the builtin Sinter font (source/sinter-font.ttf) into the library" ON)
 
+# 3D graphics host API
+option(SINTERUI_ENABLE_3D_API "Build the 3D graphics host API" OFF)
+set(SINTERUI_3D_BACKEND "vulkan" CACHE STRING "3D graphics backend (only vulkan)")
+
 # platform window backend + libs
 set(SINTERUI_WINDOW_SOURCES)
 set(SINTERUI_PLATFORM_LIBS)
@@ -121,6 +125,13 @@ set(SINTERUI_SOURCES
     source/render/ui_font_embedded.c
     source/render/ui_font_system.c
 )
+
+if(SINTERUI_ENABLE_3D_API)
+    if(NOT SINTERUI_3D_BACKEND STREQUAL "vulkan")
+        message(FATAL_ERROR "SINTERUI_3D_BACKEND: only 'vulkan' is supported, got ${SINTERUI_3D_BACKEND}")
+    endif()
+    list(APPEND SINTERUI_SOURCES source/render/ui_overlay.c)
+endif()
 
 # builtin font
 set(SINTERUI_FONT_TTF "${CMAKE_CURRENT_SOURCE_DIR}/source/sinter-font.ttf")
@@ -239,6 +250,10 @@ target_link_libraries(sinter-ui PUBLIC Threads::Threads)
 
 # platform-specific libraries
 target_link_libraries(sinter-ui PUBLIC ${SINTERUI_PLATFORM_LIBS})
+
+if(SINTERUI_ENABLE_3D_API)
+    target_compile_definitions(sinter-ui PUBLIC SINTERUI_WITH_3D_API=1)
+endif()
 
 # strips debug symbols in release builds
 if(SINTERUI_BUILD_SHARED)

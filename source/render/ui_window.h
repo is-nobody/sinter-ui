@@ -36,6 +36,29 @@ typedef struct {
 // host hook invoked on repaint
 typedef void (*UiPaintCallback)(void* user, int w, int h);
 
+#if SINTERUI_WITH_3D_API
+// aggregated viewport input state for hosts that embed a 3d child window
+// (engine integration: camera controls, gizmo axis keys, pointer deltas)
+typedef struct {
+    bool viewport_hovered;    // pointer inside the child window and not over an overlay
+    bool focused;             // the host window has keyboard focus
+    bool right_mouse_down;
+    bool left_mouse_down;
+    float mouse_x, mouse_y;   // pointer position in child-window coordinates
+    int viewport_width, viewport_height;
+    bool key_w, key_a, key_s, key_d;
+    bool key_q, key_e, key_c, key_v, key_space;
+    bool key_shift, key_ctrl;
+    bool key_escape, key_reset;
+    bool key_f1, key_f2, key_f3, key_f4;
+    bool key_f11;
+    bool key_x, key_y, key_z;   // gizmo axis constraints
+    bool key_delete;
+    float mouse_dx, mouse_dy;   // per-frame delta while the pointer is captured
+    float scroll_y;             // wheel delta accumulated since the last poll
+} UiViewportInput;
+#endif  // SINTERUI_WITH_3D_API
+
 // create and show a native window; decorated=false strips system chrome
 UiWindow* ui_window_create(int w, int h, const char* title, bool decorated);
 
@@ -134,6 +157,45 @@ void ui_window_toggle_fullscreen(UiWindow* w);
 
 // true when the window is currently fullscreen
 bool ui_window_is_fullscreen(UiWindow* w);
+
+#if SINTERUI_WITH_3D_API
+// creates the native child window used as the host's render surface when
+// missing; safe to call every frame. false when the platform refuses.
+bool ui_window_viewport_ensure_child(UiWindow* w);
+
+// moves / resizes the viewport child window
+void ui_window_viewport_set_bounds(UiWindow* w, int x, int y, int cw, int ch);
+
+// xid of the viewport child window (Window on x11, HWND bits on win32), 0 = none
+uintptr_t ui_window_viewport_child(UiWindow* w);
+
+// native handle of the top-level window (xid / HWND), 0 = none
+uintptr_t ui_window_native_handle(UiWindow* w);
+
+// Display* on x11, null elsewhere
+void* ui_window_native_display(UiWindow* w);
+
+// aggregated camera / gizmo input for the viewport child window
+void ui_window_viewport_poll_input(UiWindow* w, UiViewportInput* out);
+
+// grabs the pointer over the viewport (camera orbit); hides the cursor
+void ui_window_viewport_set_mouse_capture(UiWindow* w, bool enabled);
+
+// syncs the floating overlay windows with the given rects. rects is 5 ints
+// per overlay (x, y, w, h, per_pixel_alpha); count is the number of overlays
+void ui_window_set_overlay_rects(UiWindow* w, const int* rects, int count);
+
+// uploads premultiplied-argb pixels into the overlay matching (x, y, w, h)
+void ui_window_set_overlay_alpha_pixels(UiWindow* w, int x, int y, int width,
+                                        int height, const uint32_t* pixels,
+                                        int stride);
+
+// repositions visible overlay windows after the host window moved
+void ui_window_reposition_overlays(UiWindow* w);
+
+// releases overlay + child windows owned by the platform state
+void ui_window_overlays_shutdown(UiWindow* w);
+#endif  // SINTERUI_WITH_3D_API
 
 // shows or hides the platform soft keyboard
 void ui_window_ime_show(UiWindow* w, bool show);

@@ -40,6 +40,7 @@ static WidgetKind kind_from_str_n(const char* s, int n) {
     if (STR_EQ(s,n,"statusbar"))    return WK_STATUSBAR;
     if (STR_EQ(s,n,"status_item"))  return WK_STATUS_ITEM;
     if (STR_EQ(s,n,"icon"))         return WK_ICON;
+    if (STR_EQ(s,n,"viewport"))     return WK_VIEWPORT;
     return WK_TEXT;
 }
 
@@ -160,6 +161,7 @@ Widget* ui_build_tree(UiContext* ctx, Value descr, Widget* parent, int idx) {
     w->on_top   = ui_table_get_bool_key(t, ctx->key_cache[UK_ON_TOP], false);          // draw after siblings
     w->bare     = ui_table_get_bool_key(t, ctx->key_cache[UK_BARE], false);            // borderless flag
     w->gutter   = ui_table_get_bool_key(t, ctx->key_cache[UK_GUTTER], false);          // line numbers flag
+    w->overlay  = ui_table_get_bool_key(t, ctx->key_cache[UK_OVERLAY], false);         // host overlay window flag
 
     Value wv;
     if (uival_table_get(t, ctx->key_cache[UK_WIDTH], &wv)) {   // explicit width override
@@ -520,6 +522,8 @@ Widget* ui_build_tree(UiContext* ctx, Value descr, Widget* parent, int idx) {
             w->tab_anim_n = st->tab_anim_n;                      // publish the entry count
         }
     }
+
+
 
     if (w->kind == WK_PANEL) {
         StrView ttv;

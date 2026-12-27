@@ -161,6 +161,10 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
         }
     }
 
+    // host overlay widgets never paint into the main framebuffer: they are
+    // rendered into their own native top-level windows by ui_overlays_sync
+    if (w->overlay) draw_self = false;
+
     // a scroll container always clips its children to its viewport
     bool clip_pushed = false;
     if ((w->kind == WK_VSCROLL || w->kind == WK_HSCROLL) && ww > 0 && hh > 0) {
@@ -190,6 +194,8 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
             case WK_HEADING:
                 draw_wrapped(ctx, w, x, y, ww, UI_C_FG);  // heading text uses a larger size
                 break;
+            case WK_VIEWPORT:
+                break;              // transparent: the host's 3d child window shows through
             case WK_BUTTON: {
                 draw_button_scaled(ctx, w, x, y, ww, hh);
                 break;

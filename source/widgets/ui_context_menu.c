@@ -230,6 +230,27 @@ bool ui_context_menu_handle_mousedown(UiContext* ctx, int x, int y) {
     return true;
 }
 
+// host integration: rects of the context menu plus its open submenu chain.
+// the first rect is the top-level panel; returns how many were written.
+int ui_context_menu_rects(UiContext* ctx, int (*out)[4], int max) {
+    UiContextMenu* cm = &ctx->context_menu;
+    if (max <= 0 || !cm->active || cm->item_count <= 0) return 0;
+
+    int px, py, pw, ph;
+    cm_panel_rect(ctx, cm, &px, &py, &pw, &ph);
+    if (pw <= 0 || ph <= 0) return 0;
+
+    int n = 0;
+    out[n][0] = px; out[n][1] = py; out[n][2] = pw; out[n][3] = ph;
+    n++;
+
+    int next = (cm->path.len > 0) ? cm->path.idx[0] : -1;
+    if (next >= 0 && next < cm->item_count && cm->items[next].submenu_count > 0)
+        n += menu_collect_chain_rects(ctx, &cm->path, 1, cm->items, next,
+                                      px, py, pw, out + n, max - n);
+    return n;
+}
+
 // handles escape while a menu is open; returns true when consumed
 bool ui_context_menu_handle_escape(UiContext* ctx) {
     if (!ctx->context_menu.active) return false;

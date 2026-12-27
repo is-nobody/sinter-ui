@@ -54,6 +54,13 @@ void menu_draw_submenu_chain(UiContext* ctx, UiMenuPath* path, int depth,
                              int parent_x, int parent_y, int parent_w,
                              int mouse_x, int mouse_y);
 
+// collects the rects of the open submenu chain below parent_idx, mirroring
+// menu_draw_submenu_chain; returns how many rects were written (at most max)
+int  menu_collect_chain_rects(UiContext* ctx, UiMenuPath* path, int depth,
+                              UiMenuItem* parent_items, int parent_idx,
+                              int parent_x, int parent_y, int parent_w,
+                              int (*out)[4], int max);
+
 // enqueues a click event for the given leaf item
 void menu_fire_item_event(UiContext* ctx, UiMenuItem* it);
 

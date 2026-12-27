@@ -22,8 +22,38 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!w) return DefWindowProcW(hwnd, msg, wp, lp);    // not yet attached: pass through
 
+    // host integration: identify overlay windows by their hwnd so their
+    // pointer events can be translated back into main-window coordinates
+    int overlay_index = -1;
+    for (int i = 0; i < w->overlay_used; i++) {
+        if (w->overlay_hwnd[i] == hwnd && w->overlay_visible[i]) {
+            overlay_index = i;
+            break;
+        }
+    }
+    const bool is_overlay = overlay_index >= 0 ||
+                            (hwnd != w->hwnd && hwnd != w->child_hwnd);
+
+    // the viewport child window feeds the host's camera / gizmo input
+    if (hwnd == w->child_hwnd) {
+        if (msg == WM_MOUSEWHEEL) {
+            w->viewport_scroll_y += (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
+            return 0;
+        }
+        if (msg == WM_SETCURSOR && w->viewport_mouse_captured) {
+            SetCursor(NULL);                             // hidden while orbiting
+            return TRUE;
+        }
+        if (msg == WM_KILLFOCUS && w->viewport_mouse_captured)
+#if SINTERUI_WITH_3D_API
+            ui_window_viewport_set_mouse_capture(w, false);
+#endif  // SINTERUI_WITH_3D_API
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
     switch (msg) {
         case WM_NCCALCSIZE:
+            if (is_overlay) return 0;
             if (wp && w && !w->decorated) {
                 // on entry rgrc[0] holds the proposed window rect, rgrc[1] the previous.
                 // when maximized, windows expands the window rect by the invisible
@@ -45,6 +75,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
 
         case WM_NCHITTEST: {
+            if (is_overlay) return HTCLIENT;             // overlays hit-test as client
             if (!w || w->decorated || w->is_popup)
                 return DefWindowProcW(hwnd, msg, wp, lp);
             if (IsZoomed(hwnd) || w->fullscreen)
@@ -91,6 +122,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_GETMINMAXINFO: {
+            if (is_overlay) return 0;
             MINMAXINFO* mmi = (MINMAXINFO*)lp;
             if (!w) return DefWindowProcW(hwnd, msg, wp, lp);  // before WM_NCCREATE: leave to system
             if (w->min_w > 0) mmi->ptMinTrackSize.x = w->min_w;
@@ -114,6 +146,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_CLOSE:                                   // user or system close request
+            if (is_overlay) return 0;
             w->pending.kind = UW_EV_CLOSE;
             w->pending_set = true;
             w->open = false;
@@ -236,16 +269,20 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_MOUSEMOVE:                               // pointer moved
             w->pending.kind = UW_EV_MOUSEMOVE;
-            w->pending.x = GET_X_LPARAM(lp);
-            w->pending.y = GET_Y_LPARAM(lp);
+            w->pending.x = GET_X_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_x[overlay_index] : 0);
+            w->pending.y = GET_Y_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_y[overlay_index] : 0);
             w->pending_set = true;
             return 0;
 
         case WM_LBUTTONDOWN:                             // left button pressed
             SetCapture(hwnd);                            // capture so drags outside still reach us
             w->pending.kind = UW_EV_MOUSEDOWN;
-            w->pending.x = GET_X_LPARAM(lp);
-            w->pending.y = GET_Y_LPARAM(lp);
+            w->pending.x = GET_X_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_x[overlay_index] : 0);
+            w->pending.y = GET_Y_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_y[overlay_index] : 0);
             w->pending.button = 1;
             w->pending_set = true;
             return 0;
@@ -253,24 +290,30 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONUP:                               // left button released
             ReleaseCapture();
             w->pending.kind = UW_EV_MOUSEUP;
-            w->pending.x = GET_X_LPARAM(lp);
-            w->pending.y = GET_Y_LPARAM(lp);
+            w->pending.x = GET_X_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_x[overlay_index] : 0);
+            w->pending.y = GET_Y_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_y[overlay_index] : 0);
             w->pending.button = 1;
             w->pending_set = true;
             return 0;
 
         case WM_RBUTTONDOWN:                             // right button pressed
             w->pending.kind = UW_EV_MOUSEDOWN;
-            w->pending.x = GET_X_LPARAM(lp);
-            w->pending.y = GET_Y_LPARAM(lp);
+            w->pending.x = GET_X_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_x[overlay_index] : 0);
+            w->pending.y = GET_Y_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_y[overlay_index] : 0);
             w->pending.button = 3;
             w->pending_set = true;
             return 0;
 
         case WM_RBUTTONUP:                               // right button released
             w->pending.kind = UW_EV_MOUSEUP;
-            w->pending.x = GET_X_LPARAM(lp);
-            w->pending.y = GET_Y_LPARAM(lp);
+            w->pending.x = GET_X_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_x[overlay_index] : 0);
+            w->pending.y = GET_Y_LPARAM(lp) +
+                          (overlay_index >= 0 ? w->overlay_y[overlay_index] : 0);
             w->pending.button = 3;
             w->pending_set = true;
             return 0;
@@ -280,7 +323,19 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             POINT pt;
             pt.x = GET_X_LPARAM(lp);                     // screen coordinates
             pt.y = GET_Y_LPARAM(lp);
+            if (w->child_hwnd) {                         // over the viewport: feed the host
+                RECT child_rect;
+                if (GetWindowRect(w->child_hwnd, &child_rect) &&
+                    PtInRect(&child_rect, pt)) {
+                    w->viewport_scroll_y += (float)delta / (float)WHEEL_DELTA;
+                    return 0;
+                }
+            }
             ScreenToClient(hwnd, &pt);                   // convert to client coordinates
+            if (overlay_index >= 0) {
+                pt.x += w->overlay_x[overlay_index];
+                pt.y += w->overlay_y[overlay_index];
+            }
             w->pending.kind = UW_EV_SCROLL;
             w->pending.x = pt.x;
             w->pending.y = pt.y;

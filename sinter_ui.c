@@ -9,10 +9,12 @@
 #include "ui_core.h"
 #include "ui_table.h"
 #include "ui_icon.h"
+#include "ui_window.h"
 
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <math.h>
 
 // sets a string-keyed entry using a fresh (non-interned) key string
 static void kset(Table* t, const char* k, Value v) {
@@ -1185,6 +1187,174 @@ static Value ctor_icon_argv(int argc, Value* argv) {
     }
     return v;
 }
+
+#if SINTERUI_WITH_3D_API
+// true while the native window is open and no quit was requested
+bool sinter_ui_is_open(SinterUIContext* ctx) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c || !c->window) return false;
+    return ui_window_is_open(c->window) && !c->quit_requested;
+}
+
+// current client area size as plain out-parameters
+void sinter_ui_window_size_px(SinterUIContext* ctx, int* out_w, int* out_h) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c) return;
+    if (out_w) *out_w = c->win_w;
+    if (out_h) *out_h = c->win_h;
+}
+
+// never-block variant of sinter_ui_poll_events for host-driven frame loops
+void sinter_ui_poll_events_nowait(SinterUIContext* ctx, SinterUIHandler handler,
+                                void* userdata) {
+    sinter_ui_set_nowait(ctx, true);
+    sinter_ui_poll_events(ctx, handler, userdata);
+}
+
+// switches sinter_ui_poll_events into a non-blocking mode for engine loops
+void sinter_ui_set_nowait(SinterUIContext* ctx, bool nowait) {
+    UiContext* c = (UiContext*)ctx;
+    if (c) c->nowait = nowait;
+}
+
+// laid-out rect of the widget with the given opts.id; false when unknown
+bool sinter_ui_widget_rect(SinterUIContext* ctx, const char* id, int out_rect[4]) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c || !id || !out_rect) return false;
+    for (int i = 0; i < c->pool_used; i++) {
+        Widget* w = &c->pool[i];
+        if (w->key_str && strcmp(w->key_str, id) == 0) {
+            out_rect[0] = (int)lround(w->x);
+            out_rect[1] = (int)lround(w->y);
+            out_rect[2] = (int)lround(w->w);
+            out_rect[3] = (int)lround(w->h);
+            return out_rect[2] > 0 && out_rect[3] > 0;
+        }
+    }
+    return false;
+}
+
+// true when the widget with the given opts.id holds keyboard focus
+bool sinter_ui_widget_focused(SinterUIContext* ctx, const char* id) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c || !id) return false;
+    for (int i = 0; i < c->pool_used; i++) {
+        Widget* w = &c->pool[i];
+        if (w->key_str && strcmp(w->key_str, id) == 0)
+            return c->focused_id == w->id;
+    }
+    return false;
+}
+
+// creates the viewport child window when missing; safe to call every frame
+bool sinter_ui_viewport_ensure_child(SinterUIContext* ctx) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c || !c->window) return false;
+    return ui_window_viewport_ensure_child(c->window);
+}
+
+// moves / resizes the viewport child window
+void sinter_ui_viewport_set_bounds(SinterUIContext* ctx, int x, int y, int w, int h) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c || !c->window) return;
+    ui_window_viewport_set_bounds(c->window, x, y, w, h);
+}
+
+// xid / hwnd of the viewport child window, 0 when it does not exist yet
+uintptr_t sinter_ui_viewport_child_window(SinterUIContext* ctx) {
+    UiContext* c = (UiContext*)ctx;
+    return (c && c->window) ? ui_window_viewport_child(c->window) : 0;
+}
+
+// xid / hwnd of the top-level window
+uintptr_t sinter_ui_native_window(SinterUIContext* ctx) {
+    UiContext* c = (UiContext*)ctx;
+    return (c && c->window) ? ui_window_native_handle(c->window) : 0;
+}
+
+// Display* on x11, null elsewhere
+void* sinter_ui_native_display(SinterUIContext* ctx) {
+    UiContext* c = (UiContext*)ctx;
+    return (c && c->window) ? ui_window_native_display(c->window) : NULL;
+}
+
+// aggregated camera / gizmo input for the viewport child window
+void sinter_ui_viewport_poll_input(SinterUIContext* ctx, SinterUIViewportInput* out) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c || !c->window || !out) return;
+    UiViewportInput native;
+    ui_window_viewport_poll_input(c->window, &native);
+
+    out->viewport_hovered   = native.viewport_hovered;
+    out->focused            = native.focused;
+    out->right_mouse_down   = native.right_mouse_down;
+    out->left_mouse_down    = native.left_mouse_down;
+    out->mouse_x            = native.mouse_x;
+    out->mouse_y            = native.mouse_y;
+    out->viewport_width     = native.viewport_width;
+    out->viewport_height    = native.viewport_height;
+    out->key_w      = native.key_w;
+    out->key_a      = native.key_a;
+    out->key_s      = native.key_s;
+    out->key_d      = native.key_d;
+    out->key_q      = native.key_q;
+    out->key_e      = native.key_e;
+    out->key_c      = native.key_c;
+    out->key_v      = native.key_v;
+    out->key_space  = native.key_space;
+    out->key_shift  = native.key_shift;
+    out->key_ctrl   = native.key_ctrl;
+    out->key_escape = native.key_escape;
+    out->key_reset  = native.key_reset;
+    out->key_f1     = native.key_f1;
+    out->key_f2     = native.key_f2;
+    out->key_f3     = native.key_f3;
+    out->key_f4     = native.key_f4;
+    out->key_f11    = native.key_f11;
+    out->key_x      = native.key_x;
+    out->key_y      = native.key_y;
+    out->key_z      = native.key_z;
+    out->key_delete = native.key_delete;
+    out->mouse_dx   = native.mouse_dx;
+    out->mouse_dy   = native.mouse_dy;
+    out->scroll_y   = native.scroll_y;
+}
+
+// grabs the pointer over the viewport (camera orbit); hides the cursor
+void sinter_ui_viewport_set_mouse_capture(SinterUIContext* ctx, bool enabled) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c || !c->window) return;
+    ui_window_viewport_set_mouse_capture(c->window, enabled);
+}
+
+// builds and stages a transparent viewport host descriptor; kids become
+// floating overlay widgets pinned over the viewport after layout
+SinterUINode* sinter_ui_viewport_ex(SinterUIContext* ctx, SinterUINode* const* kids,
+                                size_t n, SinterUIOpts opts) {
+    UiContext* c = (UiContext*)ctx;
+    if (!c) return NULL;
+    Value ov = opts_to_table(opts);
+    Value d = make_container("viewport", MAKE_NONE(), ov);
+    uival_value_decref(ov);
+    if (!IS_TABLE(d)) return NULL;
+
+    if (kids && n > 0) {
+        Table* arr = uival_table_create((int)(n > 64 ? 64 : n));
+        if (arr) {
+            int m = 0;
+            for (size_t i = 0; i < n; i++) {
+                if (!kids[i] || !IS_TABLE(kids[i]->descr)) continue;
+                uival_table_set_int(arr, m++, kids[i]->descr);
+            }
+            Value cv = MAKE_TABLE(arr);
+            kset(AS_TABLE(d), "children", cv);
+            uival_value_decref(cv);
+        }
+    }
+    return node_track(c, d);
+}
+
+#endif  // SINTERUI_WITH_3D_API
 
 // name-based dispatcher over the value layer ("ui.button", "ui.init", ...)
 bool sinter_ui_call(SinterUIContext* ctx, const char* name,

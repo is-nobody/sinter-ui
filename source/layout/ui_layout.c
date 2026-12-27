@@ -328,6 +328,10 @@ static void measure(UiContext* ctx, Widget* w, float avail_w) {
             w->meas_w = avail_w > 0 ? avail_w : 100;
             w->meas_h = 1;
             break;
+        case WK_VIEWPORT:                                    // 3d host area: fills its slot
+            w->meas_w = avail_w > 0 ? avail_w : 200;
+            w->meas_h = 100;
+            break;
         case WK_SPACER:                                      // explicit empty gap
             w->meas_w = 0; w->meas_h = 0;
             break;
@@ -583,6 +587,9 @@ void ui_layout(UiContext* ctx) {
     uint32_t gen0 = ctx->geom_gen;                       // snapshot the geometry generation
     arrange(ctx, ctx->root, rx, ry, rw, rh);             // top-down placement
     compute_subtree_bbox(ctx->root);                     // aggregate bboxes for the damage reject
+    // overlay widgets are pinned here, before the grid is built; otherwise the
+    // grid keeps their stale flow positions and clicks on them stop hitting
+    if (ctx->overlay_layout) ctx->overlay_layout(ctx->root);
     // only rebuild the grid when the tree was reset
     if (!ctx->hit_grid_valid || ctx->geom_gen != gen0)
         hit_grid_build(ctx, ctx->root);                  // refresh the uniform hit-test grid

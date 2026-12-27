@@ -291,6 +291,7 @@ void rebuild_and_draw(UiContext* ctx) {
         ui_layout(ctx);                                           // compute widget geometry
         ctx->geometry_dirty = false;
     }
+    if (ctx->overlay_layout) ctx->overlay_layout(ctx->root);      // pin overlay widgets
 
     // snapshot the freshly laid-out tree, diff against the previous frame to compute damage
     ui_snapshot_capture(ctx, ctx->root);
@@ -365,6 +366,9 @@ void rebuild_and_draw(UiContext* ctx) {
                     total += (long)ctx->damage[i].w * (long)ctx->damage[i].h;
             }
         }
+#if SINTERUI_WITH_3D_API
+        ui_overlays_sync(ctx);                                // keep overlay windows above the child
+#endif  // SINTERUI_WITH_3D_API
         ui_metrics_damage(ctx->damage_count, total);                    // damage bookkeeping
 
         if (ctx->dialog.active || total * 2 >= area) {
@@ -445,7 +449,11 @@ void redraw_only(UiContext* ctx) {
         ui_layout(ctx);                                           // recompute geometry
         ctx->geometry_dirty = false;
     }
+    if (ctx->overlay_layout) ctx->overlay_layout(ctx->root);      // pin overlay widgets
     ui_render_frame(ctx);                                         // redraw into the pixel buffer
+#if SINTERUI_WITH_3D_API
+    ui_overlays_sync(ctx);                                        // keep overlay windows above the child
+#endif  // SINTERUI_WITH_3D_API
     ui_window_present(ctx->window);                               // blit to the screen
     if (ctx->window) ui_window_sync_ack(ctx->window);             // ack the pending resize
     ui_scroll_quantize_publish(ctx);                                // remember the paint
@@ -497,7 +505,7 @@ bool sinter_ui_pump(UiContext* ctx) {
     if (!ui_window_is_open(ctx->window)) return false;            // window closed
 
     // production pulled by the display clock while an animation runs
-    bool pacing = ui_animating_main(ctx);
+    bool pacing = !ctx->nowait && ui_animating_main(ctx);   // never pace a host-driven loop
     if (pacing) {
         ui_pace_refresh(ctx);                               // rate + phase, re-queried
         double deadline = ui_pace_next_deadline(ctx);   // slot time minus costs
@@ -525,7 +533,8 @@ bool sinter_ui_pump(UiContext* ctx) {
         ctx->pace_k_pos = 0;                            // streak ended
         // idle ladder: the pacing clock is disarmed, so waits stay long
         int timeout;
-        if (ctx->redraw_needed)        timeout = 8;                // repaint pending
+        if (ctx->nowait)               timeout = 0;                 // host-driven loop: never block
+        else if (ctx->redraw_needed)   timeout = 8;                  // repaint pending
         else if (ctx->focused_id)      timeout = 62;               // ~16 hz: caret blink
         else if (ctx->dialog.active)   timeout = 62;               // dialog blink
         else if (ui_tooltip_timer_pending(ctx)) timeout = 62;      // tooltip timer

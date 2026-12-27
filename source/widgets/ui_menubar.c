@@ -751,6 +751,39 @@ void ui_menubar_handle_mouseup(UiContext* ctx) {
     ctx->redraw_needed = true;
 }
 
+// host integration: rects of the open dropdown plus its open submenu chain.
+// the first rect is the top-level dropdown; returns how many were written.
+int ui_menubar_open_rects(UiContext* ctx, int (*out)[4], int max) {
+    UiMenuBar* mb = ctx->menubar;
+    if (!mb || max <= 0) return 0;
+
+    UiMenuItem* items = NULL;
+    int count = 0, dx = 0, dy = 0, dw = 0, dh = 0;
+    if (mb->open_menu >= 0 && mb->open_menu < mb->menu_count) {
+        dh = measure_dropdown(ctx, mb, mb->open_menu, &dx, &dy, &dw);
+        items = mb->menus[mb->open_menu].items;
+        count = mb->menus[mb->open_menu].item_count;
+    } else if (mb->open_menu == MENU_OVERFLOW && mb->overflow_visible &&
+               mb->menu_count > mb->first_visible) {
+        dh = measure_overflow_panel(ctx, mb, &dx, &dy, &dw);
+        items = mb->overflow_items + mb->first_visible;
+        count = mb->menu_count - mb->first_visible;
+    } else {
+        return 0;
+    }
+    if (dw <= 0 || dh <= 0) return 0;
+
+    int n = 0;
+    out[n][0] = dx; out[n][1] = dy; out[n][2] = dw; out[n][3] = dh;
+    n++;
+
+    int next = (mb->path.len > 0) ? mb->path.idx[0] : -1;
+    if (next >= 0 && next < count && items[next].submenu_count > 0)
+        n += menu_collect_chain_rects(ctx, &mb->path, 1, items, next,
+                                      dx, dy, dw, out + n, max - n);
+    return n;
+}
+
 // handle escape while a dropdown is open
 bool ui_menubar_handle_escape(UiContext* ctx) {
     UiMenuBar* mb = ctx->menubar;

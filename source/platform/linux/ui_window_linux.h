@@ -76,6 +76,27 @@ struct UiWindow {
     // recent present completion times, monotonic seconds
     double   present_t[8];
     int      present_n;
+
+    // host integration: native child window for the host's render surface
+    Window   child_win;              // xid of the viewport child window, 0 = none
+    int      child_x, child_y;       // last requested child bounds
+    int      child_w, child_h;
+    float    viewport_scroll_y;      // wheel delta accumulated over the child
+    bool     viewport_mouse_captured;// pointer grabbed for camera orbit
+    Cursor   viewport_cursor;        // blank cursor while captured, None = default
+
+    // host integration: floating overlay windows above the child window
+    Window   overlay_win[16];        // overlay xids, 0 = unused slot
+    GC       overlay_gc[16];         // per-overlay graphics context
+    XImage*  overlay_alpha_img[16];  // 32-bit argb image for alpha overlays
+    Visual*  overlay_visual[16];     // argb visual backing an alpha overlay
+    Colormap overlay_colormap[16];   // colormap for alpha overlays
+    int      overlay_x[16], overlay_y[16];      // window-space rect
+    int      overlay_w[16], overlay_h[16];
+    bool     overlay_alpha[16];      // true = per-pixel alpha surface
+    bool     overlay_visible[16];
+    int      overlay_count;          // number of live overlays this frame
+    int      overlay_used;           // high-water mark of created overlays
 };
 
 // swallow x errors that can occur during optional shm setup or clipboard exchange

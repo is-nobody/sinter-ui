@@ -54,6 +54,14 @@ static int map_key(KeySym ks, char* out_utf8, int* out_len) {
     return (int)ks;                                      // keycode is the keysym value
 }
 
+// slot of the overlay window an event came from, -1 when it is not one
+static int overlay_index_for_window(UiWindow* w, Window win) {
+    if (!w) return -1;
+    for (int i = 0; i < w->overlay_used; i++)
+        if (w->overlay_win[i] == win && w->overlay_visible[i]) return i;
+    return -1;
+}
+
 // polls the x event queue and translates the next event into a ui window event
 bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
     out->kind = UW_EV_NONE;                              // default to nothing
@@ -63,6 +71,28 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
 
         // let the input method consume any event it is working on
         if (w->ic && XFilterEvent(&e, w->win)) continue;
+
+        // the viewport child window feeds the host's camera / gizmo input;
+        // wheel deltas accumulate there, everything else never reaches the ui
+        if (w->child_win && e.xany.window == w->child_win) {
+            if (e.type == ButtonPress &&
+                (e.xbutton.button == Button4 || e.xbutton.button == Button5)) {
+                w->viewport_scroll_y += (e.xbutton.button == Button4) ? 1.0f : -1.0f;
+                continue;
+            }
+            if (e.type == MotionNotify || e.type == ButtonPress ||
+                e.type == ButtonRelease)
+                continue;
+        }
+
+        // overlay window events are translated back into main-window space so
+        // the widgets inside the overlay stay fully interactive
+        const int overlay_index = overlay_index_for_window(w, e.xany.window);
+        const int ox = overlay_index >= 0 ? w->overlay_x[overlay_index] : 0;
+        const int oy = overlay_index >= 0 ? w->overlay_y[overlay_index] : 0;
+        if (overlay_index >= 0 && e.type != MotionNotify && e.type != ButtonPress &&
+            e.type != ButtonRelease && e.type != Expose)
+            continue;
 
         switch (e.type) {
             case ClientMessage:
@@ -81,6 +111,10 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
                 }
                 break;
             case ConfigureNotify:
+                if (e.xconfigure.window == w->win)               // window moved or resized:
+#if SINTERUI_WITH_3D_API
+                    ui_window_reposition_overlays(w);            // keep floating overlays attached
+#endif  // SINTERUI_WITH_3D_API
                 if (e.xconfigure.width != w->w || e.xconfigure.height != w->h) {  // size changed
                     ui_window_resize(w, e.xconfigure.width, e.xconfigure.height);
                     out->kind = UW_EV_RESIZE;
@@ -176,7 +210,7 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
             }
             case MotionNotify:
                 out->kind = UW_EV_MOUSEMOVE;             // pointer moved
-                out->x = e.xmotion.x; out->y = e.xmotion.y;
+                out->x = e.xmotion.x + ox; out->y = e.xmotion.y + oy;
                 w->last_root_x = e.xmotion.x_root;       // remember for _NET_WM_MOVERESIZE
                 w->last_root_y = e.xmotion.y_root;
                 return true;
@@ -184,12 +218,12 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
                 unsigned b = e.xbutton.button;
                 if (b == 4 || b == 5) {                  // wheel up/down
                     out->kind = UW_EV_SCROLL;
-                    out->x = e.xbutton.x; out->y = e.xbutton.y;
+                    out->x = e.xbutton.x + ox; out->y = e.xbutton.y + oy;
                     out->scroll_dy = (b == 4) ? -1.0 : 1.0;  // wheel up is negative
                     return true;
                 }
                 out->kind = UW_EV_MOUSEDOWN;             // button press
-                out->x = e.xbutton.x; out->y = e.xbutton.y;
+                out->x = e.xbutton.x + ox; out->y = e.xbutton.y + oy;
                 out->button = (int)b;
                 w->last_root_x = e.xbutton.x_root;
                 w->last_root_y = e.xbutton.y_root;
@@ -197,11 +231,16 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
             }
             case ButtonRelease:
                 out->kind = UW_EV_MOUSEUP;               // button release
-                out->x = e.xbutton.x; out->y = e.xbutton.y;
+                out->x = e.xbutton.x + ox; out->y = e.xbutton.y + oy;
                 out->button = (int)e.xbutton.button;
                 return true;
             case Expose:
                 if (e.xexpose.count == 0) {              // last expose in the batch
+                    if (overlay_index >= 0) {
+                        // an overlay was exposed: present it again from the cpu buffers
+                        ui_window_present(w);
+                        continue;
+                    }
                     out->kind = UW_EV_EXPOSE;
                     out->w = w->w; out->h = w->h;
                     return true;

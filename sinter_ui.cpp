@@ -167,4 +167,28 @@ void Ui::clear() {
     sinter_ui_clear(ctx_);
 }
 
+#if SINTERUI_WITH_3D_API
+// a transparent host area; the engine parks its 3d child window over it
+Node viewport(Ui& ui, Opts opts) {
+    return Node(sinter_ui_viewport_ex(ui.ctx(), NULL, 0, opts.to_c()));
+}
+
+// a transparent host area with floating overlay children
+Node viewport(Ui& ui, std::initializer_list<Node> kids, Opts opts) {
+    std::vector<SinterUINode*> handles = to_handles(kids);
+    return Node(sinter_ui_viewport_ex(ui.ctx(), handles.data(), handles.size(),
+                                    opts.to_c()));
+}
+
+// a transparent host area with floating overlay children (dynamic vector)
+Node viewport(Ui& ui, const std::vector<Node>& kids, Opts opts) {
+    std::vector<SinterUINode*> handles;
+    handles.reserve(kids.size());
+    for (const Node& n : kids) handles.push_back(n.c_node());
+    return Node(sinter_ui_viewport_ex(ui.ctx(), handles.data(), handles.size(),
+                                    opts.to_c()));
+}
+
+#endif  // SINTERUI_WITH_3D_API
+
 } // namespace sinter

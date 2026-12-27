@@ -31,7 +31,8 @@ typedef enum {
     WK_SEPARATOR, WK_SPACER, WK_TABLE, WK_TREE,
     WK_TABS, WK_VBOX, WK_HBOX, WK_PANEL, WK_VSCROLL, WK_HSCROLL,
     WK_NUMBER_INPUT, WK_TEXT_AREA, WK_STATUSBAR, WK_STATUS_ITEM,
-    WK_ICON
+    WK_ICON,
+    WK_VIEWPORT
 } WidgetKind;  // leaf widget kinds then container kinds
 
 typedef enum { AL_START, AL_CENTER, AL_END, AL_STRETCH } Align;  // cross-axis child placement
@@ -113,6 +114,8 @@ struct Widget {
     float  icon_size;                     // glyph draw size in pixels
     double num_min, num_max;             // number_input bounds
     double num_step;                      // number_input increment per wheel notch / key / button
+
+    bool   overlay;                      // drawn into a native top-level overlay window
 
     // wk_dropdown state
     Str*   drop_options;                // arena-owned array of option labels
@@ -380,6 +383,7 @@ typedef enum {
     UK_INDENT, UK_EXPANDED, UK_TABS, UK_CLOSEABLE, UK_ADD_BUTTON, UK_REORDER,
     UK_TOOLTIP, UK_TOOLTIP_DELAY, UK_LEFT, UK_RIGHT, UK_TEXT, UK_TITLE,
     UK_COLLAPSED, UK_GUTTER, UK_RESIZABLE, UK_STEP, UK_SIZE, UK_ICON,
+    UK_OVERLAY,
     UK_COUNT
 } UiKeyId;
 
@@ -667,6 +671,24 @@ typedef struct UiContext {
 
     UiMenuBar*        menubar;            // top-of-window menu bar, or null
     UiContextMenu     context_menu;       // one context menu at a time, zeroed when idle
+
+    // host overlay windows: widget subtrees drawn into their own top-level
+    // windows so they stay visible above a native child window (e.g. the
+    // swapchain child of a 3d viewport). managed by ui_overlays_sync.
+    uint32_t*         overlay_pixels;     // scratch rgba buffer, overlay_pixels_cap pixels
+    int               overlay_pixels_cap;
+    bool              overlays_dirty;     // set when rects must be re-pushed
+
+    // optional hooks installed by the host integration. overlay_layout pins
+    // overlay widgets after layout (before the hit grid is built); overlay_render
+    // paints one overlay widget into the given rect of the bound painter and
+    // returns false for widgets it does not know
+    void (*overlay_layout)(Widget* root);
+    bool (*overlay_render)(struct UiContext* ctx, Widget* w, int x, int y, int ww, int hh);
+
+    // true while a host-driven frame loop (game engine) pumps the context;
+    // sinter_ui_pump then polls without ever blocking for input
+    bool              nowait;
 } UiContext;                    // per-window ui session state
 
 // releases every staged declarative-api node and resets the arena
@@ -881,6 +903,10 @@ bool ui_menubar_handle_mousedown(UiContext* ctx, int x, int y);
 bool ui_menubar_handle_escape(UiContext* ctx);
 void ui_menubar_handle_mouseup(UiContext* ctx);
 
+// rects of the open dropdown (or overflow panel) followed by its open submenu
+// chain; returns the count. used to lift menus above native child windows
+int ui_menubar_open_rects(UiContext* ctx, int (*out)[4], int max);
+
 // menu bar animations: advance, "needs more frames", "needs whole-window frames"
 void ui_menubar_tick(UiContext* ctx, double now);
 bool ui_menubar_animating(UiContext* ctx);
@@ -909,6 +935,9 @@ void ui_context_menu_handle_mousemove(UiContext* ctx, int x, int y);
 
 // handles a pointer press while the menu is open; always consumes
 bool ui_context_menu_handle_mousedown(UiContext* ctx, int x, int y);
+
+// rects of the open context menu followed by its open submenu chain; returns the count
+int ui_context_menu_rects(UiContext* ctx, int (*out)[4], int max);
 
 // handles escape while a menu is open; returns true when consumed
 bool ui_context_menu_handle_escape(UiContext* ctx);

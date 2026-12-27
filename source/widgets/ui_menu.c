@@ -260,6 +260,36 @@ void menu_fire_item_event(UiContext* ctx, UiMenuItem* it) {
     ui_event_push(ctx, &ev);
 }
 
+// collects the rects of the open submenu chain below parent_idx, mirroring
+// menu_draw_submenu_chain; returns how many rects were written (at most max)
+int menu_collect_chain_rects(UiContext* ctx, UiMenuPath* path, int depth,
+                             UiMenuItem* parent_items, int parent_idx,
+                             int parent_x, int parent_y, int parent_w,
+                             int (*out)[4], int max) {
+    int n = 0;
+    while (depth < 8 && n < max && parent_idx >= 0 &&
+           parent_items[parent_idx].submenu &&
+           parent_items[parent_idx].submenu_count > 0) {
+        int sx, sy, sw;
+        int sh = menu_measure_submenu(ctx, parent_items, parent_idx,
+                                      parent_x, parent_y, parent_w,
+                                      &sx, &sy, &sw);
+        if (sw > 0 && sh > 0) {
+            out[n][0] = sx; out[n][1] = sy; out[n][2] = sw; out[n][3] = sh;
+            n++;
+        }
+        UiMenuItem* sub = parent_items[parent_idx].submenu;
+        int sub_n = parent_items[parent_idx].submenu_count;
+        int next = (depth < path->len) ? path->idx[depth] : -1;
+        if (next < 0 || next >= sub_n) break;
+        parent_items = sub;
+        parent_idx = next;
+        parent_x = sx; parent_y = sy; parent_w = sw;
+        depth++;
+    }
+    return n;
+}
+
 // walks the open submenu chain and refreshes the path from the pointer position
 void menu_update_path_recursive(UiContext* ctx, UiMenuPath* path, int depth,
                                 UiMenuItem* items, int count,

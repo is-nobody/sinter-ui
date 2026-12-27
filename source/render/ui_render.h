@@ -38,6 +38,7 @@ void ui_painter_stroke_rect(int x, int y, int w, int h, uint32_t c);
 // strokes a 1px rounded rectangle outline with antialiased corners
 void ui_painter_stroke_round(int x, int y, int w, int h, int r, uint32_t c);
 
+
 // pushes a scissor rect, intersected with the current top of the stack
 void ui_painter_push_clip(int x, int y, int w, int h);
 
@@ -87,6 +88,13 @@ void ui_scroll_quantize_publish(UiContext* ctx);
 
 // re-publishes the animating scroll offsets onto the pool
 void ui_scroll_publish_slot(UiContext* ctx);
+
+// pushes overlay widgets and open menus into native overlay windows so they
+// stay visible above a viewport child window
+void ui_overlays_sync(UiContext* ctx);
+
+// releases the overlay scratch buffer owned by the context
+void ui_overlays_free(UiContext* ctx);
 
 // draws the currently open tooltip, if any
 void ui_tooltip_render(UiContext* ctx);

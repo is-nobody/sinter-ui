@@ -41,7 +41,7 @@ UiContext* sinter_ui_context_create(void) {
         "nodes", "selected", "indent", "expanded",
         "tabs", "closeable", "add_button", "reorder",
         "tooltip", "tooltip_delay", "left", "right", "text", "title", "collapsed", "gutter", "resizable", "step",
-        "size", "icon"
+        "size", "icon", "overlay"
     };
     if (!uival_string_intern_table_init(&ctx->intern_table)) {          // intern storage for field names
         free(ctx);
@@ -105,6 +105,9 @@ void sinter_ui_context_free(UiContext* ctx) {
         free(n);
     }
     hit_grid_free(ctx);                                           // release hit-test grid
+#if SINTERUI_WITH_3D_API
+    ui_overlays_free(ctx);                                        // release overlay scratch pixels
+#endif  // SINTERUI_WITH_3D_API
     ui_painter_shutdown();                                        // release the corner atlas
     ui_damage_free(ctx);                                          // free ui damage
     uival_string_intern_table_free(&ctx->intern_table);                 // release interned field names

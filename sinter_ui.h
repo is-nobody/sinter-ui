@@ -117,6 +117,9 @@ void sinter_ui_set_title(SinterUIContext* ctx, const char* title);
 // current client area size as a {w, h} table
 sinter_ui_value sinter_ui_window_size(SinterUIContext* ctx);
 
+// current client area size as plain out-parameters
+void sinter_ui_window_size_px(SinterUIContext* ctx, int* out_w, int* out_h);
+
 // native "open file" / "open folder" pickers
 sinter_ui_value sinter_ui_open_file(SinterUIContext* ctx, sinter_ui_value opts);
 sinter_ui_value sinter_ui_open_folder(SinterUIContext* ctx, sinter_ui_value opts);
@@ -292,6 +295,75 @@ const char* sinter_ui_event_str(const SinterUIEvent* ev, const char* key);
 #define SINTERUI_MOD_SHIFT      1
 #define SINTERUI_MOD_CTRL       2
 #define SINTERUI_MOD_ALT        4
+
+#if SINTERUI_WITH_3D_API
+// aggregated camera / gizmo input for the viewport child window
+typedef struct {
+    bool viewport_hovered;    // pointer inside the viewport and not over an overlay
+    bool focused;             // the host window has keyboard focus
+    bool right_mouse_down;
+    bool left_mouse_down;
+    float mouse_x, mouse_y;   // pointer position in viewport coordinates
+    int viewport_width, viewport_height;
+    bool key_w, key_a, key_s, key_d;
+    bool key_q, key_e, key_c, key_v, key_space;
+    bool key_shift, key_ctrl;
+    bool key_escape, key_reset;
+    bool key_f1, key_f2, key_f3, key_f4;
+    bool key_f11;
+    bool key_x, key_y, key_z;   // gizmo axis constraint keys
+    bool key_delete;
+    float mouse_dx, mouse_dy;   // per-frame delta while the pointer is captured
+    float scroll_y;             // wheel delta accumulated since the last poll
+} SinterUIViewportInput;
+
+// true while the native window is open and no quit was requested
+bool sinter_ui_is_open(SinterUIContext* ctx);
+
+// current client area size as plain out-parameters
+void sinter_ui_window_size_px(SinterUIContext* ctx, int* out_w, int* out_h);
+
+// never-block variant of sinter_ui_poll_events for host-driven frame loops
+void sinter_ui_poll_events_nowait(SinterUIContext* ctx, SinterUIHandler handler,
+                                void* userdata);
+
+// switches sinter_ui_poll_events into a non-blocking mode for engine loops
+void sinter_ui_set_nowait(SinterUIContext* ctx, bool nowait);
+
+// laid-out rect of the widget with the given opts.id; false when unknown
+bool sinter_ui_widget_rect(SinterUIContext* ctx, const char* id, int out_rect[4]);
+
+// true when the widget with the given opts.id holds keyboard focus
+bool sinter_ui_widget_focused(SinterUIContext* ctx, const char* id);
+
+// creates the viewport child window when missing; safe to call every frame
+bool sinter_ui_viewport_ensure_child(SinterUIContext* ctx);
+
+// moves / resizes the viewport child window
+void sinter_ui_viewport_set_bounds(SinterUIContext* ctx, int x, int y, int w, int h);
+
+// xid / hwnd of the viewport child window, 0 when it does not exist yet
+uintptr_t sinter_ui_viewport_child_window(SinterUIContext* ctx);
+
+// xid / hwnd of the top-level window; use these with the platform Vulkan
+// surface extensions to create the host's swapchain surface
+uintptr_t sinter_ui_native_window(SinterUIContext* ctx);
+
+// Display* on x11, null elsewhere
+void* sinter_ui_native_display(SinterUIContext* ctx);
+
+// aggregated camera / gizmo input for the viewport child window
+void sinter_ui_viewport_poll_input(SinterUIContext* ctx, SinterUIViewportInput* out);
+
+// grabs the pointer over the viewport (camera orbit); hides the cursor
+void sinter_ui_viewport_set_mouse_capture(SinterUIContext* ctx, bool enabled);
+
+// a transparent host area; the engine parks its 3d child window over it.
+// floating children (gizmo toolbar, performance panel) ride above it as
+// native overlay windows. kids may be null.
+SinterUINode* sinter_ui_viewport_ex(SinterUIContext* ctx, SinterUINode* const* kids,
+                                size_t n, SinterUIOpts opts);
+#endif  // SINTERUI_WITH_3D_API
 
 #ifdef __cplusplus
 } // extern "C"

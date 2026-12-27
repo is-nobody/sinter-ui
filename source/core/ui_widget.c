@@ -131,6 +131,7 @@ const char* widget_kind_name(WidgetKind k) {
         case WK_STATUSBAR:    return "statusbar";
         case WK_STATUS_ITEM:  return "status_item";
         case WK_ICON:         return "icon";
+        case WK_VIEWPORT:         return "viewport";
     }
     return "widget";                                      // fallback for unknown kinds
 }

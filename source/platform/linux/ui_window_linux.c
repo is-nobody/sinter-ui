@@ -7,6 +7,7 @@
 #include "ui_window_linux.h"
 #include "ui_metrics.h"                       // present stopwatch, no-op in release
 #include "sinter_ui_value.h"                      // monotonic clock for pacing
+#include <X11/extensions/shape.h>
 #include <sys/select.h>
 #include <sys/mman.h>
 #include <stdlib.h>
@@ -15,6 +16,15 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <math.h>
+
+// matches UI_TITLEBAR_H in ui_theme.h; duplicated here so the platform layer
+// never pulls widget theme constants. used only as the default child offset.
+#define UI_X11_TITLEBAR_H 35
+
+#if SINTERUI_WITH_3D_API
+// refreshes overlay window content; defined below present_rects
+static void blit_overlays(UiWindow* w);
+#endif  // SINTERUI_WITH_3D_API
 
 // swallow x errors that can occur during optional shm setup or clipboard exchange
 int xerr(Display* d, XErrorEvent* e) { (void)d;(void)e; return 0; }
@@ -213,9 +223,19 @@ void destroy_image(UiWindow* w) {
 // destroys the window and releases every resource it owns
 void ui_window_destroy(UiWindow* w) {
     if (!w) return;                                      // null guard
+#if SINTERUI_WITH_3D_API
+    ui_window_viewport_set_mouse_capture(w, false);      // release a live pointer grab
+#endif  // SINTERUI_WITH_3D_API
+#if SINTERUI_WITH_3D_API
+    ui_window_overlays_shutdown(w);                      // destroy overlay + child windows
+#endif  // SINTERUI_WITH_3D_API
     destroy_image(w);                                    // release the ximage and shm backing
         for (int i = 0; i < 12; i++)                         // release cached resize cursors
             if (w->resize_cursor[i]) XFreeCursor(w->dpy, w->resize_cursor[i]);
+    if (w->viewport_cursor != None) {
+        XFreeCursor(w->dpy, w->viewport_cursor);         // release the blank orbit cursor
+        w->viewport_cursor = None;
+    }
     if (w->ic)  { XDestroyIC(w->ic);  w->ic = NULL; }    // release the input context
     if (w->im)  { XCloseIM(w->im);    w->im = NULL; }    // close the input method
     if (w->gc)  XFreeGC(w->dpy, w->gc);                  // free the graphics context
@@ -331,8 +351,9 @@ static void note_present_time(UiWindow* w) {
     w->present_n++;
 }
 
-// blits only the given rects
-void ui_window_present_rects(UiWindow* w, const int* quads, int n) {
+// blits only the given rects (every return path here is overlay-agnostic;
+// the public wrapper below refreshes the overlay windows afterwards)
+static void present_rects_impl(UiWindow* w, const int* quads, int n) {
     if (!w || !w->img || n <= 0) return;
     ui_metrics_present_begin();                                   // present stopwatch
 
@@ -463,6 +484,18 @@ void ui_window_present_rects(UiWindow* w, const int* quads, int n) {
     note_present_time(w);                                         // rate estimation sample
 }
 
+// blits only the given rects, then refreshes overlay windows on every path
+// (the single-rect and per-rect fast paths used to return before this ran,
+// which left opaque overlays such as menu dropdowns showing only their
+// background colour)
+void ui_window_present_rects(UiWindow* w, const int* quads, int n) {
+    if (!w || !w->img || n <= 0) return;
+    present_rects_impl(w, quads, n);
+#if SINTERUI_WITH_3D_API
+    blit_overlays(w);
+#endif  // SINTERUI_WITH_3D_API
+}
+
 #ifdef UI_HAVE_XRANDR
 // display timing from the xrandr mode of the primary output
 static bool xrandr_display_timing(UiWindow* w, double* out_period) {
@@ -540,6 +573,612 @@ void ui_window_present(UiWindow* w) {
     int quad[4] = { 0, 0, w->w, w->h };
     ui_window_present_rects(w, quad, 1);
 }
+
+#if SINTERUI_WITH_3D_API
+// finds a 32-bit rgba visual on the default screen, null when none exists
+static Visual* find_argb_visual(UiWindow* w) {
+    XVisualInfo tmpl;
+    memset(&tmpl, 0, sizeof(tmpl));
+    tmpl.screen = w->screen;
+    tmpl.depth  = 32;
+    tmpl.class = TrueColor;
+    int n = 0;
+    XVisualInfo* list = XGetVisualInfo(w->dpy,
+                          VisualScreenMask | VisualDepthMask | VisualClassMask,
+                          &tmpl, &n);
+    if (!list) return NULL;
+    Visual* visual = n > 0 ? list[0].visual : NULL;
+    XFree(list);
+    return visual;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// rounds the corners of a non-alpha overlay by shaping it row by row
+static void apply_overlay_shape(UiWindow* w, Window overlay, int width, int height,
+                                int radius) {
+    if (!overlay || width <= 0 || height <= 0) return;
+    int event_base = 0, error_base = 0;
+    if (!XShapeQueryExtension(w->dpy, &event_base, &error_base)) return;
+    if (radius * 2 > width)  radius = width / 2;
+    if (radius * 2 > height) radius = height / 2;
+
+    // only the corner rows differ from a full-width row, so emit one rect per
+    // corner row and a single rect for the whole middle band; a one-rect-per-row
+    // list silently dropped everything past its capacity on tall menus
+    XRectangle rows[2 * 64 + 1];
+    if (radius > 64) radius = 64;
+    int row_count = 0;
+    for (int y = 0; y < radius; ++y) {                   // top corner rows
+        double edge_distance = (double)radius - ((double)y + 0.5);
+        double extent = sqrt((double)radius * radius - edge_distance * edge_distance);
+        int inset = (int)ceil((double)radius - extent - 0.5);
+        if (inset < 0) inset = 0;
+        int row_width = width - inset * 2;
+        if (row_width <= 0) continue;
+        rows[row_count].x = (short)inset;
+        rows[row_count].y = (short)y;
+        rows[row_count].width  = (unsigned short)row_width;
+        rows[row_count].height = 1;
+        row_count++;
+    }
+    if (height - radius * 2 > 0) {                       // middle band
+        rows[row_count].x = 0;
+        rows[row_count].y = (short)radius;
+        rows[row_count].width  = (unsigned short)width;
+        rows[row_count].height = (unsigned short)(height - radius * 2);
+        row_count++;
+    }
+    for (int k = 0; k < radius; ++k) {                   // bottom corner rows (mirror)
+        int y = height - 1 - k;
+        if (y < radius) continue;                        // overlapped the top corners
+        double edge_distance = (double)radius - ((double)k + 0.5);
+        double extent = sqrt((double)radius * radius - edge_distance * edge_distance);
+        int inset = (int)ceil((double)radius - extent - 0.5);
+        if (inset < 0) inset = 0;
+        int row_width = width - inset * 2;
+        if (row_width <= 0) continue;
+        rows[row_count].x = (short)inset;
+        rows[row_count].y = (short)y;
+        rows[row_count].width  = (unsigned short)row_width;
+        rows[row_count].height = 1;
+        row_count++;
+    }
+    if (row_count > 0)
+        XShapeCombineRectangles(w->dpy, overlay, ShapeBounding, 0, 0,
+                                rows, row_count, ShapeSet, Unsorted);
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// releases one overlay window and its per-overlay resources
+static void destroy_overlay(UiWindow* w, int i) {
+    if (w->overlay_win[i]) {
+        XUnmapWindow(w->dpy, w->overlay_win[i]);
+        XDestroyWindow(w->dpy, w->overlay_win[i]);
+        w->overlay_win[i] = 0;
+    }
+    if (w->overlay_alpha_img[i]) {
+        free(w->overlay_alpha_img[i]->data);    // we malloc'd the pixels ourselves
+        w->overlay_alpha_img[i]->data = NULL;   // keep XDestroyImage from freeing them again
+        XDestroyImage(w->overlay_alpha_img[i]);
+        w->overlay_alpha_img[i] = NULL;
+    }
+    if (w->overlay_gc[i]) { XFreeGC(w->dpy, w->overlay_gc[i]); w->overlay_gc[i] = NULL; }
+    if (w->overlay_colormap[i]) {
+        XFreeColormap(w->dpy, w->overlay_colormap[i]);
+        w->overlay_colormap[i] = 0;
+    }
+    w->overlay_visual[i] = NULL;
+    w->overlay_alpha[i]  = false;
+    w->overlay_visible[i]= false;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// releases every overlay window and the viewport child window
+void ui_window_overlays_shutdown(UiWindow* w) {
+    if (!w || !w->dpy) return;
+    for (int i = 0; i < 16; i++) destroy_overlay(w, i);
+    w->overlay_count = 0;
+    w->overlay_used  = 0;
+    if (w->child_win) {
+        XDestroyWindow(w->dpy, w->child_win);
+        w->child_win = 0;
+    }
+    XFlush(w->dpy);
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// creates a 32-bit argb top-level overlay; false when the compositor/visual is missing
+static bool create_alpha_overlay(UiWindow* w, int i, int x, int y, int width, int height) {
+    Visual* visual = find_argb_visual(w);
+    if (!visual) return false;
+
+    w->overlay_visual[i]  = visual;
+    w->overlay_colormap[i] = XCreateColormap(w->dpy, RootWindow(w->dpy, w->screen),
+                                             visual, AllocNone);
+    if (!w->overlay_colormap[i]) return false;
+
+    Window root = RootWindow(w->dpy, w->screen);
+    int screen_x = x, screen_y = y;
+    Window child = 0;
+    XTranslateCoordinates(w->dpy, w->win, root, x, y, &screen_x, &screen_y, &child);
+
+    XSetWindowAttributes attributes;
+    memset(&attributes, 0, sizeof(attributes));
+    attributes.colormap        = w->overlay_colormap[i];
+    attributes.background_pixel = 0;
+    attributes.border_pixel    = 0;
+    attributes.event_mask      = ExposureMask | ButtonPressMask | ButtonReleaseMask |
+                                 PointerMotionMask;
+    attributes.override_redirect = False;
+    w->overlay_win[i] = XCreateWindow(w->dpy, root, screen_x, screen_y,
+                                      (unsigned)width, (unsigned)height, 0, 32,
+                                      InputOutput, visual,
+                                      CWColormap | CWBackPixel | CWBorderPixel |
+                                      CWEventMask | CWOverrideRedirect, &attributes);
+    if (!w->overlay_win[i]) {
+        XFreeColormap(w->dpy, w->overlay_colormap[i]);
+        w->overlay_colormap[i] = 0;
+        w->overlay_visual[i] = NULL;
+        return false;
+    }
+
+    w->overlay_gc[i] = XCreateGC(w->dpy, w->overlay_win[i], 0, NULL);
+
+    // argb image the host uploads premultiplied pixels into
+    XImage* img = XCreateImage(w->dpy, visual, 32, ZPixmap, 0, NULL,
+                               (unsigned)width, (unsigned)height, 32, 0);
+    if (img) {
+        img->data = (char*)calloc((size_t)width * (size_t)height, 4);
+        if (!img->data) { XDestroyImage(img); img = NULL; }
+    }
+    w->overlay_alpha_img[i] = img;
+
+    // frameless, non-activating transient
+    Atom motif = XInternAtom(w->dpy, "_MOTIF_WM_HINTS", False);
+    unsigned long hints[5] = { 2, 0, 0, 0, 0 };
+    XChangeProperty(w->dpy, w->overlay_win[i], motif, motif, 32, PropModeReplace,
+                    (unsigned char*)hints, 5);
+    XWMHints wm_hints;
+    memset(&wm_hints, 0, sizeof(wm_hints));
+    wm_hints.flags = InputHint;
+    wm_hints.input = False;
+    XSetWMHints(w->dpy, w->overlay_win[i], &wm_hints);
+    XSetTransientForHint(w->dpy, w->overlay_win[i], w->win);
+    return w->overlay_gc[i] != NULL && w->overlay_alpha_img[i] != NULL;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// creates an opaque overlay as a plain child window; shows a crop of the main fb
+static bool create_regular_overlay(UiWindow* w, int i, int x, int y, int width, int height) {
+    XSetWindowAttributes attributes;
+    memset(&attributes, 0, sizeof(attributes));
+    attributes.background_pixel = 0xFF1E1E1Eu;
+    attributes.bit_gravity      = NorthWestGravity;
+    attributes.event_mask       = ExposureMask;  // repaint from the fb when the server clears us
+    w->overlay_win[i] = XCreateWindow(w->dpy, w->win, x, y,
+                                      (unsigned)width, (unsigned)height, 0,
+                                      CopyFromParent, InputOutput, CopyFromParent,
+                                      CWBackPixel | CWBitGravity | CWEventMask, &attributes);
+    if (!w->overlay_win[i]) return false;
+    w->overlay_gc[i] = XCreateGC(w->dpy, w->overlay_win[i], 0, NULL);
+    return w->overlay_gc[i] != NULL;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// moves one overlay to its window-space rect
+static void position_overlay(UiWindow* w, int i) {
+    if (!w->overlay_win[i]) return;
+    int x = w->overlay_x[i];
+    int y = w->overlay_y[i];
+    if (w->overlay_alpha[i]) {                    // root-level: translate to screen coords
+        Window child = 0;
+        XTranslateCoordinates(w->dpy, w->win, RootWindow(w->dpy, w->screen),
+                              x, y, &x, &y, &child);
+    }
+    XMoveResizeWindow(w->dpy, w->overlay_win[i], x, y,
+                      (unsigned)w->overlay_w[i], (unsigned)w->overlay_h[i]);
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// repositions visible overlay windows after the host window moved
+void ui_window_reposition_overlays(UiWindow* w) {
+    if (!w || !w->dpy) return;
+    for (int i = 0; i < w->overlay_used; i++)
+        if (w->overlay_visible[i] && w->overlay_win[i])
+            position_overlay(w, i);
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// (re)allocates the argb image of an alpha overlay to exactly width x height
+static bool resize_alpha_image(UiWindow* w, int i, int width, int height) {
+    XImage* old = w->overlay_alpha_img[i];
+    if (old && old->width == width && old->height == height) return true;
+    if (old) {
+        free(old->data);
+        old->data = NULL;
+        XDestroyImage(old);
+        w->overlay_alpha_img[i] = NULL;
+    }
+    if (!w->overlay_visual[i]) return false;
+    XImage* img = XCreateImage(w->dpy, w->overlay_visual[i], 32, ZPixmap, 0, NULL,
+                               (unsigned)width, (unsigned)height, 32, 0);
+    if (!img) return false;
+    img->data = (char*)calloc((size_t)img->bytes_per_line, (size_t)height);
+    if (!img->data) { XDestroyImage(img); return false; }
+    w->overlay_alpha_img[i] = img;
+    return true;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// syncs the floating overlay windows with the given rects (5 ints per rect)
+void ui_window_set_overlay_rects(UiWindow* w, const int* rects, int count) {
+    if (!w || !w->dpy) return;
+    if (count < 0) count = 0;
+    if (count > 16) count = 16;
+
+    bool claimed[16] = { false };                // slots handed out this frame
+    bool changed[16] = { false };                // geometry / shape needs refreshing
+    for (int i = 0; i < count; i++) {
+        const int* r = rects + i * 5;
+        const int x = r[0], y = r[1], rw = r[2], rh = r[3];
+        const bool alpha = r[4] != 0;
+        if (rw <= 0 || rh <= 0) continue;
+
+        // best slot: unclaimed, same mode, same geometry (no work at all);
+        // then unclaimed, same mode (resize); then any free slot (create)
+        int slot = -1;
+        for (int j = 0; j < 16 && slot < 0; j++)
+            if (!claimed[j] && w->overlay_win[j] && w->overlay_alpha[j] == alpha &&
+                w->overlay_x[j] == x && w->overlay_y[j] == y &&
+                w->overlay_w[j] == rw && w->overlay_h[j] == rh) slot = j;
+        for (int j = 0; j < 16 && slot < 0; j++)
+            if (!claimed[j] && w->overlay_win[j] && w->overlay_alpha[j] == alpha) slot = j;
+        for (int j = 0; j < 16 && slot < 0; j++)
+            if (!claimed[j] && !w->overlay_win[j]) slot = j;
+        if (slot < 0) continue;                  // out of slots: skip this overlay
+
+        if (w->overlay_win[slot] && w->overlay_alpha[slot] != alpha)
+            destroy_overlay(w, slot);            // alpha mode changed: rebuild
+        if (!w->overlay_win[slot]) {
+            bool created = alpha
+                ? create_alpha_overlay(w, slot, x, y, rw, rh)
+                : create_regular_overlay(w, slot, x, y, rw, rh);
+            if (!created) { destroy_overlay(w, slot); continue; }
+            w->overlay_alpha[slot] = alpha;
+            if (slot + 1 > w->overlay_used) w->overlay_used = slot + 1;
+            changed[slot] = true;
+        }
+        if (w->overlay_x[slot] != x || w->overlay_y[slot] != y ||
+            w->overlay_w[slot] != rw || w->overlay_h[slot] != rh ||
+            !w->overlay_visible[slot])
+            changed[slot] = true;
+
+        // an alpha overlay's pixel buffer must always match its rect, otherwise
+        // the uploads in ui_window_set_overlay_alpha_pixels would overrun it
+        if (alpha && !resize_alpha_image(w, slot, rw, rh)) {
+            destroy_overlay(w, slot);
+            continue;
+        }
+
+        claimed[slot] = true;
+        w->overlay_x[slot] = x;
+        w->overlay_y[slot] = y;
+        w->overlay_w[slot] = rw;
+        w->overlay_h[slot] = rh;
+        w->overlay_visible[slot] = true;
+    }
+
+    int visible_count = 0;
+    for (int i = 0; i < 16; i++) {
+        if (claimed[i]) {
+            visible_count++;
+            if (changed[i]) {                    // avoid re-shaping and re-moving every frame
+                position_overlay(w, i);
+                if (!w->overlay_alpha[i])
+                    apply_overlay_shape(w, w->overlay_win[i],
+                                        w->overlay_w[i], w->overlay_h[i], 12);
+            }
+            if (changed[i]) XMapRaised(w->dpy, w->overlay_win[i]);  // new or moved: show on top
+        } else if (w->overlay_win[i] && w->overlay_visible[i]) {
+            XUnmapWindow(w->dpy, w->overlay_win[i]);
+            w->overlay_visible[i] = false;
+        }
+    }
+    w->overlay_count = visible_count;
+    XFlush(w->dpy);
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// uploads premultiplied-argb pixels into the matching alpha overlay
+void ui_window_set_overlay_alpha_pixels(UiWindow* w, int x, int y, int width,
+                                        int height, const uint32_t* pixels, int stride) {
+    if (!w || !pixels || width <= 0 || height <= 0 || stride < width) return;
+    for (int i = 0; i < 16; i++) {
+        if (!w->overlay_visible[i] || !w->overlay_alpha[i] || !w->overlay_alpha_img[i])
+            continue;
+        if (w->overlay_x[i] != x || w->overlay_y[i] != y ||
+            w->overlay_w[i] != width || w->overlay_h[i] != height) continue;
+        XImage* img = w->overlay_alpha_img[i];
+        if (img->width < width || img->height < height || !img->data) continue;  // never overrun
+        for (int row = 0; row < height; row++) {
+            memcpy(img->data + (size_t)row * (size_t)img->bytes_per_line,
+                   pixels + (size_t)row * (size_t)stride,
+                   (size_t)width * sizeof(uint32_t));
+        }
+        return;
+    }
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// refreshes overlay content: alpha images for argb overlays, fb crops otherwise
+static void blit_overlays(UiWindow* w) {
+    if (!w || !w->img) return;
+    for (int i = 0; i < w->overlay_used; i++) {
+        if (!w->overlay_visible[i] || !w->overlay_win[i]) continue;
+        int ow = w->overlay_w[i];
+        int oh = w->overlay_h[i];
+        if (ow <= 0 || oh <= 0) continue;
+        if (w->overlay_alpha[i] && w->overlay_alpha_img[i]) {
+            XImage* aimg = w->overlay_alpha_img[i];
+            if (ow > aimg->width)  ow = aimg->width;      // never read past the image
+            if (oh > aimg->height) oh = aimg->height;
+            XPutImage(w->dpy, w->overlay_win[i], w->overlay_gc[i],
+                      aimg, 0, 0, 0, 0, (unsigned)ow, (unsigned)oh);
+        } else if (!w->overlay_alpha[i]) {
+            int sx = w->overlay_x[i];
+            int sy = w->overlay_y[i];
+            if (sx < 0) sx = 0;
+            if (sy < 0) sy = 0;
+            if (sx + ow > w->w) ow = w->w - sx;         // clamp the crop
+            if (sy + oh > w->h) oh = w->h - sy;
+            if (ow <= 0 || oh <= 0) continue;
+            if (w->shm_ok) {
+                XShmPutImage(w->dpy, w->overlay_win[i], w->gc, w->img,
+                             sx, sy, 0, 0, (unsigned)ow, (unsigned)oh, False);
+            } else {
+                XPutImage(w->dpy, w->overlay_win[i], w->gc, w->img,
+                          sx, sy, 0, 0, (unsigned)ow, (unsigned)oh);
+            }
+        }
+    }
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// creates the native child window used as the host's render surface
+bool ui_window_viewport_ensure_child(UiWindow* w) {
+    if (!w || !w->dpy || !w->win) return false;
+    if (w->child_win) return true;
+
+    int cx = (w->child_x >= 0) ? w->child_x : 0;
+    int cy = (w->child_y >= 0) ? w->child_y
+                               : (w->decorated ? 0 : UI_X11_TITLEBAR_H);
+    int cw = (w->child_w > 0) ? w->child_w : w->w;
+    int ch = (w->child_h > 0) ? w->child_h : (w->h - cy);
+    if (ch < 1) ch = 1;
+
+    XSetWindowAttributes ca;
+    memset(&ca, 0, sizeof(ca));
+    ca.background_pixel = 0;
+    ca.bit_gravity      = NorthWestGravity;
+    w->child_win = XCreateWindow(w->dpy, w->win,
+        cx, cy, (unsigned)cw, (unsigned)ch, 0,
+        CopyFromParent, InputOutput, CopyFromParent,
+        CWBackPixel | CWBitGravity, &ca);
+    if (!w->child_win) return false;
+    XSelectInput(w->dpy, w->child_win,
+                 PointerMotionMask | ButtonPressMask | ButtonReleaseMask |
+                 FocusChangeMask);
+    XMapWindow(w->dpy, w->child_win);
+    XFlush(w->dpy);
+    return true;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// moves / resizes the viewport child window
+void ui_window_viewport_set_bounds(UiWindow* w, int x, int y, int cw, int ch) {
+    if (!w) return;
+    w->child_x = x;
+    w->child_y = y;
+    w->child_w = cw;
+    w->child_h = ch;
+    if (w->child_win) {
+        XMoveResizeWindow(w->dpy, w->child_win, x, y, (unsigned)cw, (unsigned)ch);
+        if (w->viewport_mouse_captured)
+            XWarpPointer(w->dpy, None, w->child_win, 0, 0, 0, 0, cw / 2, ch / 2);
+        XSync(w->dpy, False);
+    }
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// xid of the viewport child window
+uintptr_t ui_window_viewport_child(UiWindow* w) {
+    return (w && w->child_win) ? (uintptr_t)w->child_win : 0;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// native handle of the top-level window
+uintptr_t ui_window_native_handle(UiWindow* w) {
+    return (w && w->win) ? (uintptr_t)w->win : 0;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// Display* on x11, null elsewhere
+void* ui_window_native_display(UiWindow* w) {
+    return w ? (void*)w->dpy : NULL;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// window whose client space the viewport reads input from
+static Window viewport_input_window(UiWindow* w) {
+    return (w && w->child_win) ? w->child_win : (w ? w->win : 0);
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// true when the given keysym is currently held, via the server keymap
+static bool x_key_down(Display* dpy, const char* keymap, KeySym sym) {
+    KeyCode code = XKeysymToKeycode(dpy, sym);
+    if (code == 0) return false;
+    return (keymap[code >> 3] & (1u << (code & 7))) != 0;
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// grabs the pointer over the viewport (camera orbit); hides the cursor
+void ui_window_viewport_set_mouse_capture(UiWindow* w, bool enabled) {
+    if (!w || !w->dpy) return;
+    if (enabled == w->viewport_mouse_captured) return;
+    Window target = viewport_input_window(w);
+    if (!target) return;
+
+    if (enabled) {
+        char transparent_bits[1] = { 0 };
+        Pixmap bitmap = XCreateBitmapFromData(w->dpy, target, transparent_bits, 1, 1);
+        XColor black;
+        memset(&black, 0, sizeof(black));
+        w->viewport_cursor = XCreatePixmapCursor(w->dpy, bitmap, bitmap,
+                                                 &black, &black, 0, 0);
+        if (bitmap) XFreePixmap(w->dpy, bitmap);
+        if (w->viewport_cursor != None)
+            XDefineCursor(w->dpy, target, w->viewport_cursor);
+
+        int status = XGrabPointer(w->dpy, target, True,
+            PointerMotionMask | ButtonPressMask | ButtonReleaseMask,
+            GrabModeAsync, GrabModeAsync, target, w->viewport_cursor, CurrentTime);
+        if (status != GrabSuccess) {
+            XUndefineCursor(w->dpy, target);
+            if (w->viewport_cursor != None) XFreeCursor(w->dpy, w->viewport_cursor);
+            w->viewport_cursor = None;
+            XFlush(w->dpy);
+            return;
+        }
+        w->viewport_mouse_captured = true;
+        int width  = w->child_w > 0 ? w->child_w : w->w;
+        int height = w->child_h > 0 ? w->child_h : w->h;
+        XWarpPointer(w->dpy, None, target, 0, 0, 0, 0, width / 2, height / 2);
+    } else {
+        w->viewport_mouse_captured = false;
+        XUngrabPointer(w->dpy, CurrentTime);
+        XUndefineCursor(w->dpy, target);
+        if (w->viewport_cursor != None) XFreeCursor(w->dpy, w->viewport_cursor);
+        w->viewport_cursor = None;
+    }
+    XFlush(w->dpy);
+}
+#endif  // SINTERUI_WITH_3D_API
+
+#if SINTERUI_WITH_3D_API
+// aggregated camera / gizmo input for the viewport child window
+void ui_window_viewport_poll_input(UiWindow* w, UiViewportInput* out) {
+    if (!w || !w->dpy || !out) return;
+    memset(out, 0, sizeof(*out));
+    Window target = viewport_input_window(w);
+    if (!target) return;
+
+    Window focus = 0;
+    int revert_to = 0;
+    XGetInputFocus(w->dpy, &focus, &revert_to);
+    out->focused = (focus == w->win || focus == target);
+    if (w->viewport_mouse_captured && !out->focused)
+        ui_window_viewport_set_mouse_capture(w, false);
+
+    Window root_return = 0, child_return = 0;
+    int root_x = 0, root_y = 0, x = 0, y = 0;
+    unsigned int pointer_mask = 0;
+    Bool same_screen = XQueryPointer(w->dpy, target, &root_return, &child_return,
+                                     &root_x, &root_y, &x, &y, &pointer_mask);
+    const int width  = w->child_w > 0 ? w->child_w : w->w;
+    const int height = w->child_h > 0 ? w->child_h : w->h;
+    out->mouse_x = (float)x;
+    out->mouse_y = (float)y;
+    out->viewport_width  = width;
+    out->viewport_height = height;
+
+    bool over_overlay = false;                   // overlays block camera input
+    Window parent_root = 0, parent_child = 0;
+    int parent_root_x = 0, parent_root_y = 0, parent_x = 0, parent_y = 0;
+    unsigned int parent_mask = 0;
+    const Bool parent_same_screen = XQueryPointer(w->dpy, w->win,
+        &parent_root, &parent_child, &parent_root_x, &parent_root_y,
+        &parent_x, &parent_y, &parent_mask);
+    if (parent_same_screen) {
+        for (int i = 0; i < 16; ++i) {
+            if (!w->overlay_visible[i]) continue;
+            if (parent_x >= w->overlay_x[i] && parent_x < w->overlay_x[i] + w->overlay_w[i] &&
+                parent_y >= w->overlay_y[i] && parent_y < w->overlay_y[i] + w->overlay_h[i]) {
+                over_overlay = true;
+                break;
+            }
+        }
+    }
+    const bool inside_viewport = same_screen && x >= 0 && y >= 0 &&
+                                 x < width && y < height;
+    out->viewport_hovered = inside_viewport && !over_overlay;
+    out->left_mouse_down  = out->focused && (pointer_mask & Button1Mask) != 0;
+    out->right_mouse_down = out->focused && (pointer_mask & Button3Mask) != 0;
+
+    if (w->viewport_mouse_captured && out->focused) {
+        const int cx = width / 2;
+        const int cy = height / 2;
+        out->mouse_dx = (float)(x - cx);
+        out->mouse_dy = (float)(y - cy);
+        if (out->mouse_dx != 0.0f || out->mouse_dy != 0.0f) {
+            XWarpPointer(w->dpy, None, target, 0, 0, 0, 0, cx, cy);
+            XFlush(w->dpy);
+        }
+    }
+
+    if (out->focused) {
+        char keymap[32];
+        memset(keymap, 0, sizeof(keymap));
+        XQueryKeymap(w->dpy, keymap);
+        out->key_w      = x_key_down(w->dpy, keymap, XK_w);
+        out->key_a      = x_key_down(w->dpy, keymap, XK_a);
+        out->key_s      = x_key_down(w->dpy, keymap, XK_s);
+        out->key_d      = x_key_down(w->dpy, keymap, XK_d);
+        out->key_q      = x_key_down(w->dpy, keymap, XK_q);
+        out->key_e      = x_key_down(w->dpy, keymap, XK_e);
+        out->key_c      = x_key_down(w->dpy, keymap, XK_c);
+        out->key_v      = x_key_down(w->dpy, keymap, XK_v);
+        out->key_space  = x_key_down(w->dpy, keymap, XK_space);
+        out->key_shift  = x_key_down(w->dpy, keymap, XK_Shift_L) ||
+                          x_key_down(w->dpy, keymap, XK_Shift_R) ||
+                          (pointer_mask & ShiftMask) != 0;
+        out->key_ctrl   = x_key_down(w->dpy, keymap, XK_Control_L) ||
+                          x_key_down(w->dpy, keymap, XK_Control_R);
+        out->key_escape = x_key_down(w->dpy, keymap, XK_Escape);
+        out->key_reset  = x_key_down(w->dpy, keymap, XK_r);
+        out->key_f1     = x_key_down(w->dpy, keymap, XK_F1);
+        out->key_f2     = x_key_down(w->dpy, keymap, XK_F2);
+        out->key_f3     = x_key_down(w->dpy, keymap, XK_F3);
+        out->key_f4     = x_key_down(w->dpy, keymap, XK_F4);
+        out->key_f11    = x_key_down(w->dpy, keymap, XK_F11);
+        out->key_x      = x_key_down(w->dpy, keymap, XK_x);
+        out->key_y      = x_key_down(w->dpy, keymap, XK_y);
+        out->key_z      = x_key_down(w->dpy, keymap, XK_z);
+        out->key_delete = x_key_down(w->dpy, keymap, XK_Delete);
+    }
+    out->scroll_y = w->viewport_scroll_y;        // wheel accumulated over the child
+    w->viewport_scroll_y = 0.0f;
+}
+#endif  // SINTERUI_WITH_3D_API
 
 // true while the window has not been closed
 bool ui_window_is_open(UiWindow* w) { return w->open; }

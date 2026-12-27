@@ -52,6 +52,27 @@ struct UiWindow {
     void*           paint_user;        // opaque pointer passed to the callback
 
     const char* cursor_override;       // active resize cursor name, null for default
+
+    // host integration: native child window for the host's render surface
+    HWND      child_hwnd;              // viewport child window, null = none
+    int       child_x, child_y;        // last requested child bounds
+    int       child_w, child_h;
+    float     viewport_scroll_y;       // wheel delta accumulated over the child
+    bool      viewport_mouse_captured; // pointer clipped + hidden for camera orbit
+
+    // host integration: floating overlay child windows above the child window
+    HWND      overlay_hwnd[16];
+    HDC       overlay_alpha_dc[16];
+    HBITMAP   overlay_alpha_bitmap[16];
+    void*     overlay_alpha_bits[16];
+    int       overlay_alpha_buf_w[16];
+    int       overlay_alpha_buf_h[16];
+    int       overlay_x[16], overlay_y[16];
+    int       overlay_w[16], overlay_h[16];
+    bool      overlay_alpha[16];
+    bool      overlay_visible[16];
+    int       overlay_count;
+    int       overlay_used;
 };
 
 // encodes one unicode codepoint as utf-8 into out, returns the byte count
