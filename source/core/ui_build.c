@@ -161,6 +161,12 @@ Widget* ui_build_tree(UiContext* ctx, Value descr, Widget* parent, int idx) {
     w->on_top   = ui_table_get_bool_key(t, ctx->key_cache[UK_ON_TOP], false);          // draw after siblings
     w->bare     = ui_table_get_bool_key(t, ctx->key_cache[UK_BARE], false);            // borderless flag
     w->gutter   = ui_table_get_bool_key(t, ctx->key_cache[UK_GUTTER], false);          // line numbers flag
+    w->syntax   = SYN_NONE;                                                             // highlighting off by default
+    if (w->kind == WK_TEXT_AREA) {                                                      // "language" = "sinter" | "c" | ...
+        StrView lang_v;
+        if (ui_table_get_str_view(t, ctx->key_cache[UK_LANGUAGE], &lang_v))
+            w->syntax = syn_lang_from_name(lang_v.ptr, lang_v.len);
+    }
     w->overlay  = ui_table_get_bool_key(t, ctx->key_cache[UK_OVERLAY], false);         // host overlay window flag
 
     Value wv;

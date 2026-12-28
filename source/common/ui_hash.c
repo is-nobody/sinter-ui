@@ -102,6 +102,7 @@ uint64_t ui_visual_hash(Widget* w) {
     fp ^= (uint64_t)(uint32_t)(w->tab_drag_target + 1) << 27;
     fp ^= (uint64_t)(uint32_t)(w->icon_id + 1) << 28;  // icon glyph, +1 so -1 doesn't collapse
     fp ^= sy_bits;
+    fp ^= (uint64_t)(uint32_t)w->syntax << 40;             // highlighting language
     fp ^= ch_bits;
     fp ^= (uint64_t)(uintptr_t)w->input_value.ptr;
 
@@ -133,6 +134,7 @@ uint64_t ui_visual_hash(Widget* w) {
     h = ui_hash_bytes64(h, &w->tab_press_close, sizeof(w->tab_press_close));  // press was on a tab's close button
     h = ui_hash_bytes64(h, &w->tab_drag_idx,    sizeof(w->tab_drag_idx));     // tab being dragged, -1 for none
     h = ui_hash_bytes64(h, &w->tab_drag_target, sizeof(w->tab_drag_target));  // target slot during a drag
+    h = ui_hash_bytes64(h, &w->syntax,          sizeof(w->syntax));           // highlighting language
 
     // str fields carry a fresh heap copy each rebuild
     h = ui_hash_str_sampled(h, w->text.ptr,        w->text.len);          // label/content

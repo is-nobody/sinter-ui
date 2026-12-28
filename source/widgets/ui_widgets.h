@@ -122,6 +122,8 @@ void ui_number_step(UiContext* ctx, Widget* w, double step);
 
 // ensures the text_area line cache is valid; rebuilds if dirty. no-op otherwise.
 void ta_line_cache_ensure(WidgetState* s, const char* buf, int len);
+void ta_syntax_invalidate(WidgetState* s, int first);
+void ta_syntax_ensure(WidgetState* s, const char* buf, int len, int lang, int upto);
 
 // calculates the width of the gutter (line numbers) in pixels
 int  ta_gutter_width(UiContext* ctx, Widget* w, int pad_x);

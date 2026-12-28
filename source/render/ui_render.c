@@ -7,6 +7,23 @@
 #include "ui_render.h"
 #include "ui_text.h"
 #include "ui_widgets.h"
+
+// draws one text area line as colored spans. each span starts at the measured width
+// of the line prefix before it, so kerning across span boundaries is kept
+static void ta_draw_highlighted(UiContext* ctx, WidgetState* s, const char* buf,
+                                int line_start, int line_end, int li,
+                                float tx, float base, float fs) {
+    SynState st = s->syn_states[li];
+    syn_lex_line(s->syn_lang, buf + line_start, line_end - line_start, &st, &s->syn_runs);
+    for (int r = 0; r < s->syn_runs.n; r++) {
+        const SynRun* run = &s->syn_runs.v[r];
+        float x = tx;
+        if (ctx->font && run->start > 0)
+            x += ui_text_measure_cached(ctx, buf + line_start, run->start, fs);
+        ui_draw_text_at(ctx, x, base, buf + line_start + run->start, run->len, fs,
+                        syn_kind_color(run->kind));
+    }
+}
 #include "ui_icon.h"
 #include "ui_window.h"
 #include <string.h>
@@ -378,6 +395,13 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 int last_visible = first_visible + (inner_h / lh) + 2;
                 if (last_visible > s->line_count) last_visible = s->line_count;
 
+                // syntax colors: lexer states up to the last visible line
+                bool hl = false;
+                if (w->syntax != SYN_NONE) {
+                    ta_syntax_ensure(s, buf, len, w->syntax, last_visible);
+                    hl = s->syn_valid >= last_visible;
+                }
+
                 // draw line numbers before pushing the text clip
                 if (w->gutter) {
                     ui_painter_push_clip(x + 1, y + 1, ww - 2, hh - 2);
@@ -426,9 +450,12 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
 
                     if (line_end > line_start) {
                         float base = ly + (lh + fs * 0.7f) * 0.5f;
-                        ui_draw_text_at(ctx, (float)(x + pad_x + gutter_w), base,
-                                        buf + line_start, line_end - line_start,
-                                        fs, UI_C_FG);
+                        float tx = (float)(x + pad_x + gutter_w);
+                        if (hl)
+                            ta_draw_highlighted(ctx, s, buf, line_start, line_end, li, tx, base, fs);
+                        else
+                            ui_draw_text_at(ctx, tx, base, buf + line_start, line_end - line_start,
+                                            fs, UI_C_FG);
                     }
                 }
 

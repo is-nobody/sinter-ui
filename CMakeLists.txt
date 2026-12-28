@@ -115,6 +115,7 @@ set(SINTERUI_SOURCES
     source/render/ui_painter.c
     source/render/ui_layer.c
     source/render/ui_render.c
+    source/render/ui_syntax.c
     source/render/ui_icon.c
     source/render/ui_blit.c
     source/render/ui_render_dialog.c

@@ -1,0 +1,58 @@
+// source/render/ui_syntax.h
+// Syntax highlighting rules for Sinter UI text areas
+// https://github.com/is-nobody/sinter-ui
+// MIT license
+
+#ifndef UI_SYNTAX_H
+#define UI_SYNTAX_H
+
+#include <stdint.h>
+
+// languages a text area can highlight; SYN_NONE draws plain text
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH };
+
+// token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
+enum {
+    SK_PLAIN = 0, SK_KW, SK_CONST, SK_LIB, SK_TY, SK_FN, SK_ID, SK_VAR,
+    SK_NUM, SK_STR, SK_ESC, SK_INTERP, SK_COM, SK_PP, SK_OPT, SK_BAD,
+    SK_B0, SK_B1, SK_B2, SK_BU
+};
+
+#define SYN_STACK_MAX    32   // open brackets tracked per line chain
+#define SYN_HEREDOC_MAX  64   // longest bash heredoc tag remembered
+
+// lexer state carried from one line to the next
+typedef struct {
+    uint8_t stack[SYN_STACK_MAX];   // expected closing brackets, innermost last
+    uint8_t depth;                  // number of entries in stack
+    uint8_t block;                  // C/C++: inside a block comment
+    uint8_t quote;                  // bash: open string quote, 0 when none
+    uint8_t cont;                   // bash: line ends with a backslash
+    uint8_t heredoc;                // bash: inside a heredoc body
+    uint8_t heredoc_dash;           // bash: <<- heredoc, leading tabs ignored
+    uint8_t heredoc_len;            // bytes used in heredoc_tag
+    char    heredoc_tag[SYN_HEREDOC_MAX];
+} SynState;
+
+// one colored span of a line, byte offsets relative to the line start
+typedef struct {
+    int     start;
+    int     len;
+    uint8_t kind;
+} SynRun;
+
+typedef struct {
+    SynRun* v;
+    int     n;
+    int     cap;
+    int     cursor;     // end of the last emitted span while lexing
+} SynRunList;
+
+int      syn_lang_from_name(const char* name, int len);  // SYN_NONE when unknown
+uint32_t syn_kind_color(int kind);                       // ARGB, like the UI_C_* colors
+void     syn_state_reset(SynState* st);
+// lexes one line (no trailing newline); fills out->v with runs covering the line
+void     syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out);
+void     syn_runs_free(SynRunList* out);
+
+#endif

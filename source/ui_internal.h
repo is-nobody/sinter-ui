@@ -9,6 +9,7 @@
 #include "ui_layer.h"   // UiTween
 
 #include "sinter_ui_value.h"
+#include "ui_syntax.h"
 #include "ui_theme.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -125,6 +126,7 @@ struct Widget {
     bool   drop_open;                   // dropdown expanded this frame
     bool    collapsed;                   // dock panel collapsed state
     bool    gutter;                      // text_area line numbers
+    int     syntax;                      // text_area highlighting language, SYN_NONE = plain
     bool    resizable;                   // dock panel resizable state
 
     Str    input_value;                  // non-owning view into WidgetState.input_buf for WK_INPUT
@@ -243,6 +245,13 @@ typedef struct {
     int       line_count;       // number of cached lines
     int       line_cap;         // allocated capacity of line_starts
     bool      line_cache_valid; // false -> rebuild from buffer on next access
+
+    // wk_text_area syntax highlighting: lexer state at the start of each line
+    SynState* syn_states;       // syn_states[k] = lexer state before line k
+    int       syn_cap;          // allocated entries in syn_states
+    int       syn_valid;        // syn_states[0..syn_valid-1] match the buffer
+    int       syn_lang;         // language the states were computed for
+    SynRunList syn_runs;        // scratch spans for the line being drawn
 } WidgetState;                  // per-widget persistent state across frames
 
 typedef struct {
@@ -383,7 +392,7 @@ typedef enum {
     UK_INDENT, UK_EXPANDED, UK_TABS, UK_CLOSEABLE, UK_ADD_BUTTON, UK_REORDER,
     UK_TOOLTIP, UK_TOOLTIP_DELAY, UK_LEFT, UK_RIGHT, UK_TEXT, UK_TITLE,
     UK_COLLAPSED, UK_GUTTER, UK_RESIZABLE, UK_STEP, UK_SIZE, UK_ICON,
-    UK_OVERLAY,
+    UK_OVERLAY, UK_LANGUAGE,
     UK_COUNT
 } UiKeyId;
 

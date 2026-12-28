@@ -1,0 +1,835 @@
+// source/render/ui_syntax.c
+// Syntax highlighting lexers for Sinter UI text areas
+// https://github.com/is-nobody/sinter-ui
+// MIT license
+
+#include "ui_syntax.h"
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+// syntax palette (ARGB), like the UI_C_* colors
+uint32_t syn_kind_color(int kind) {
+    switch (kind) {
+        case SK_KW:     return 0xFFC586C0u;   // keywords, preprocessor
+        case SK_CONST:  return 0xFF569CD6u;   // constants, macros
+        case SK_LIB:    return 0xFF4EC9B0u;   // libraries, scoped types
+        case SK_TY:     return 0xFF4EC9B0u;   // types
+        case SK_FN:     return 0xFFDCDCAAu;   // function calls
+        case SK_ID:     return 0xFF9CDCFEu;   // identifiers
+        case SK_VAR:    return 0xFF9CDCFEu;   // shell variables
+        case SK_NUM:    return 0xFFB5CEA8u;   // numbers
+        case SK_STR:    return 0xFFCE9178u;   // strings
+        case SK_ESC:    return 0xFFD7BA7Du;   // escapes, format specifiers
+        case SK_INTERP: return 0xFF4EC9B0u;   // {interpolation}, $expansion
+        case SK_COM:    return 0xFF6A9955u;   // comments
+        case SK_PP:     return 0xFFC586C0u;   // preprocessor lines
+        case SK_OPT:    return 0xFF4EC9B0u;   // command options
+        case SK_BAD:    return 0xFFF44747u;   // unterminated strings
+        case SK_B0:     return 0xFFFFD700u;   // bracket depth 0
+        case SK_B1:     return 0xFFDA70D6u;   // bracket depth 1
+        case SK_B2:     return 0xFF179FFFu;   // bracket depth 2
+        case SK_BU:     return 0xFFFF1212u;   // unmatched bracket
+        default:        return 0xFFD4D4D4u;   // plain text
+    }
+}
+
+// names
+static int ieq(const char* a, int alen, const char* b) {
+    int blen = (int)strlen(b);
+    if (alen != blen) return 0;
+    for (int i = 0; i < alen; i++)
+        if (tolower((unsigned char)a[i]) != b[i]) return 0;
+    return 1;
+}
+
+int syn_lang_from_name(const char* name, int len) {
+    if (!name || len <= 0) return SYN_NONE;
+    if (ieq(name, len, "sinter")) return SYN_SINTER;
+    if (ieq(name, len, "bash") || ieq(name, len, "sh") ||
+        ieq(name, len, "shell") || ieq(name, len, "zsh")) return SYN_BASH;
+    if (ieq(name, len, "c") || ieq(name, len, "h")) return SYN_C;
+    if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
+        ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
+        ieq(name, len, "hxx")) return SYN_CPP;
+    return SYN_NONE;
+}
+
+// char classes
+static int is_word(int c)  { return isalnum(c) || c == '_'; }
+static int is_ident0(int c){ return isalpha(c) || c == '_'; }
+static int is_space(int c) { return c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' || c == '\n'; }
+static int is_dig(int c)   { return c >= '0' && c <= '9'; }
+static int is_hex(int c)   { return isxdigit(c) != 0; }
+static int is_oct(int c)   { return c >= '0' && c <= '7'; }
+static int in_set(int c, const char* set) { return c != 0 && strchr(set, c) != NULL; }
+
+static int in_list(const char* w, int n, const char* const* list, int count) {
+    for (int i = 0; i < count; i++) {
+        int l = (int)strlen(list[i]);
+        if (l == n && memcmp(w, list[i], (size_t)n) == 0) return 1;
+    }
+    return 0;
+}
+#define IN(w, n, arr) in_list(w, n, arr, (int)(sizeof(arr) / sizeof(arr[0])))
+
+// output
+static void push_run(SynRunList* o, int kind, int s, int e) {
+    if (o->n > 0) {
+        SynRun* last = &o->v[o->n - 1];
+        if (last->kind == kind && last->start + last->len == s) {
+            last->len += e - s;
+            return;
+        }
+    }
+    if (o->n == o->cap) {
+        int nc = o->cap ? o->cap * 2 : 64;
+        SynRun* nv = (SynRun*)realloc(o->v, (size_t)nc * sizeof(SynRun));
+        if (!nv) return;                  // OOM: drop the span, keep lexing
+        o->v = nv;
+        o->cap = nc;
+    }
+    o->v[o->n].start = s;
+    o->v[o->n].len = e - s;
+    o->v[o->n].kind = (uint8_t)kind;
+    o->n++;
+}
+
+// emits [s, e) as kind; any gap before s is plain text
+static void emit(SynRunList* o, int kind, int s, int e) {
+    if (e <= s) return;
+    if (s > o->cursor) push_run(o, SK_PLAIN, o->cursor, s);
+    push_run(o, kind, s, e);
+    o->cursor = e;
+}
+
+void syn_state_reset(SynState* st) { memset(st, 0, sizeof(*st)); }
+
+void syn_runs_free(SynRunList* out) {
+    free(out->v);
+    out->v = NULL;
+    out->n = out->cap = out->cursor = 0;
+}
+
+// brackets
+// bracket(): openers get a depth color, matching closers pop it
+static void bracket(SynRunList* o, SynState* st, int ch, int braces, int strict, int i) {
+    int is_open = ch == '(' || ch == '[' || (braces && ch == '{');
+    if (is_open) {
+        int lvl = st->depth % 3;
+        if (st->depth < SYN_STACK_MAX) {
+            st->stack[st->depth++] = (uint8_t)(ch == '(' ? ')' : ch == '[' ? ']' : '}');
+        }
+        emit(o, SK_B0 + lvl, i, i + 1);
+        return;
+    }
+    if (st->depth && st->stack[st->depth - 1] == ch) {
+        st->depth--;
+        emit(o, SK_B0 + st->depth % 3, i, i + 1);
+        return;
+    }
+    if (strict) emit(o, SK_BU, i, i + 1);   // unmatched: flagged; else plain
+}
+
+// sinter
+static const char* const SINTER_KW[]    = { "if", "else", "for", "in", "break", "continue", "return",
+                                            "import", "as", "match", "case", "await" };
+static const char* const SINTER_CONST[] = { "function", "true", "false", "none", "constant", "and", "or", "async" };
+static const char* const SINTER_LIB[]   = { "os", "sys", "math", "string", "table", "random", "json", "xml", "csv",
+                                            "base", "regex", "crypto", "zip", "network", "datetime", "ui" };
+
+// is there a call '(' after optional spaces, starting at e
+static int is_call(const char* s, int len, int e) {
+    int j = e;
+    while (j < len && is_space((unsigned char)s[j])) j++;
+    return j < len && s[j] == '(';
+}
+
+// SINTER_NUMBER: \b\d+(\.\d+)?([eE][+-]?\d+)?\b, backtracking like the regex
+static int exp_end(const char* s, int len, int p) {
+    if (p < len && (s[p] == 'e' || s[p] == 'E')) {
+        int q = p + 1;
+        if (q < len && (s[q] == '+' || s[q] == '-')) q++;
+        if (q < len && is_dig((unsigned char)s[q])) {
+            while (q < len && is_dig((unsigned char)s[q])) q++;
+            return q;
+        }
+    }
+    return -1;
+}
+static int boundary(const char* s, int len, int p) {
+    return p >= len || !is_word((unsigned char)s[p]);
+}
+static int sinter_number(const char* s, int len, int i) {
+    if (i > 0 && is_word((unsigned char)s[i - 1])) return -1;
+    int j = i;
+    while (j < len && is_dig((unsigned char)s[j])) j++;
+    int frac_end = -1;
+    if (j < len && s[j] == '.' && j + 1 < len && is_dig((unsigned char)s[j + 1])) {
+        int m = j + 1;
+        while (m < len && is_dig((unsigned char)s[m])) m++;
+        frac_end = m;
+    }
+    int bases[2] = { frac_end, j };
+    for (int b = 0; b < 2; b++) {
+        int base = bases[b];
+        if (base < 0) continue;
+        int e = exp_end(s, len, base);
+        if (e >= 0 && boundary(s, len, e)) return e;
+        if (boundary(s, len, base)) return base;
+    }
+    return -1;
+}
+
+// SINTER_INTERPOLATION at a '{'; returns end or -1
+static int sinter_interp(const char* s, int len, int i) {
+    int j = i + 1;
+    if (j >= len || !is_ident0((unsigned char)s[j])) return -1;
+    j++;
+    while (j < len) {
+        int c = (unsigned char)s[j];
+        if (is_word(c) || is_space(c) || c == '+' || c == '-' || c == '*' || c == '/') j++;
+        else break;
+    }
+    return (j < len && s[j] == '}') ? j + 1 : -1;
+}
+
+// string rule: an unescaped closing quote must exist on the line
+static int unterminated(const char* s, int len, int start, int quote) {
+    int i = start + 1;
+    for (;;) {
+        if (i >= len) return 1;
+        int c = (unsigned char)s[i];
+        if (c == quote) return 0;
+        if (c == '\\') {
+            if (i + 1 < len) { i += 2; continue; }
+            return 0;
+        }
+        i++;
+    }
+}
+
+static int lex_sinter_string(SynRunList* o, const char* s, int len, int start, int quote) {
+    if (unterminated(s, len, start, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int seg = start;                  // string text not yet emitted starts here
+    int i = start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, i + 2);
+            i += 2;
+            seg = i;
+            continue;
+        }
+        if (quote == '"' && c == '{') {
+            int e = sinter_interp(s, len, i);
+            if (e > 0) {
+                emit(o, SK_STR, seg, i);
+                emit(o, SK_INTERP, i, e);
+                i = e;
+                seg = i;
+                continue;
+            }
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, i + 1);
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+static void lex_sinter(SynRunList* o, const char* s, int len, SynState* st) {
+    if (len >= 2 && s[0] == '#' && s[1] == '!') { emit(o, SK_COM, 0, len); return; }
+    int i = 0;
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '"' || ch == '\'') { i = lex_sinter_string(o, s, len, i, ch); continue; }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']') {
+            bracket(o, st, ch, 0, 1, i);
+            i++;
+            continue;
+        }
+        if (is_dig(ch)) {
+            int e = sinter_number(s, len, i);
+            if (e > i) { emit(o, SK_NUM, i, e); i = e; continue; }
+        } else if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            int kind;
+            if (IN(s + i, e - i, SINTER_KW)) kind = SK_KW;
+            else if (IN(s + i, e - i, SINTER_CONST)) kind = SK_CONST;
+            else if (IN(s + i, e - i, SINTER_LIB)) kind = SK_LIB;
+            else kind = is_call(s, len, e) ? SK_FN : SK_ID;
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
+// C / C++
+static const char* const C_CONTROL[] = { "break", "case", "continue", "default", "do", "else", "for", "goto",
+                                         "if", "return", "switch", "while" };
+static const char* const CPP_CONTROL[] = { "catch", "try", "throw", "co_await", "co_return", "co_yield" };
+static const char* const C_KEYWORDS[] = {
+    "auto", "const", "enum", "extern", "inline", "register", "restrict", "sizeof", "static", "struct",
+    "typedef", "union", "volatile", "alignas", "alignof", "static_assert", "thread_local", "typeof",
+    "_Alignas", "_Alignof", "_Atomic", "_Generic", "_Noreturn", "_Static_assert", "_Thread_local",
+    "char", "double", "float", "int", "long", "short", "signed", "unsigned", "void", "_Bool", "_Complex", "bool",
+    "true", "false", "NULL"
+};
+static const char* const CPP_KEYWORDS[] = {
+    "class", "namespace", "template", "typename", "using", "public", "private", "protected", "virtual",
+    "override", "final", "explicit", "friend", "operator", "new", "delete", "this", "mutable", "noexcept",
+    "constexpr", "consteval", "constinit", "decltype", "dynamic_cast", "static_cast", "const_cast",
+    "reinterpret_cast", "export", "import", "module", "concept", "requires", "asm", "nullptr",
+    "wchar_t", "char8_t", "char16_t", "char32_t"
+};
+static const char* const CPP_STD_TYPES[] = {
+    "string", "string_view", "vector", "map", "set", "unordered_map", "unordered_set", "array", "pair",
+    "tuple", "unique_ptr", "shared_ptr", "weak_ptr", "optional", "variant", "function", "span", "list",
+    "deque", "queue", "stack"
+};
+
+static int all_caps(const char* w, int n) {
+    if (n < 3 || !(w[0] >= 'A' && w[0] <= 'Z')) return 0;
+    for (int i = 1; i < n; i++) {
+        int c = (unsigned char)w[i];
+        if (!((c >= 'A' && c <= 'Z') || is_dig(c) || c == '_')) return 0;
+    }
+    return 1;
+}
+
+// C_POINTER_DECL: ^\s*[*&]+\s*[A-Za-z_]\w*\s*([=;,)\[{(]|$)
+// and C_NAME_DECL:          ^\s+[A-Za-z_]\w*\s*([=;,)\[{(]|$)
+static int ends_decl(const char* s, int n, int p) {
+    while (p < n && is_space((unsigned char)s[p])) p++;
+    if (p >= n) return 1;
+    return s[p] == '=' || s[p] == ';' || s[p] == ',' || s[p] == ')' ||
+           s[p] == '[' || s[p] == '{' || s[p] == '(';
+}
+static int ident_end(const char* s, int n, int p) {
+    if (p >= n || !is_ident0((unsigned char)s[p])) return -1;
+    while (p < n && is_word((unsigned char)s[p])) p++;
+    return p;
+}
+static int pointer_decl(const char* s, int n) {
+    int p = 0;
+    while (p < n && is_space((unsigned char)s[p])) p++;
+    int stars = p;
+    while (p < n && (s[p] == '*' || s[p] == '&')) p++;
+    if (p == stars) return 0;
+    while (p < n && is_space((unsigned char)s[p])) p++;
+    int e = ident_end(s, n, p);
+    return e >= 0 && ends_decl(s, n, e);
+}
+static int name_decl(const char* s, int n) {
+    int p = 0;
+    while (p < n && is_space((unsigned char)s[p])) p++;
+    if (p == 0) return 0;
+    int e = ident_end(s, n, p);
+    return e >= 0 && ends_decl(s, n, e);
+}
+static int looks_like_type(const char* w, int wn, const char* after, int an) {
+    if (!(w[0] >= 'A' && w[0] <= 'Z') || all_caps(w, wn)) return 0;
+    return pointer_decl(after, an) || name_decl(after, an);
+}
+
+// C_CHAR: '(\\(x[0-9a-fA-F]+|[0-7]{1,3}|.)|[^'\\\n])'
+static int c_char_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return -1;
+    int r;
+    if (s[p] == '\\') {
+        int q = p + 1;
+        if (q >= len) return -1;
+        if (s[q] == 'x' && q + 1 < len && is_hex((unsigned char)s[q + 1])) {
+            r = q + 1;
+            while (r < len && is_hex((unsigned char)s[r])) r++;
+        } else if (is_oct((unsigned char)s[q])) {
+            r = q;
+            for (int k = 0; k < 3 && r < len && is_oct((unsigned char)s[r]); k++) r++;
+        } else {
+            r = q + 1;
+        }
+    } else if (s[p] == '\'' || s[p] == '\\') {
+        return -1;
+    } else {
+        r = p + 1;
+    }
+    return (r < len && s[r] == '\'') ? r + 1 : -1;
+}
+
+// C_ESCAPE at a backslash (the regex needs one char after it)
+static int c_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    int c = (unsigned char)s[p];
+    if (c == 'x' && p + 1 < len && is_hex((unsigned char)s[p + 1])) {
+        int e = p + 1;
+        while (e < len && is_hex((unsigned char)s[e])) e++;
+        return e;
+    }
+    if (c == 'u' && p + 4 < len) {
+        int ok = 1;
+        for (int k = 1; k <= 4; k++) if (!is_hex((unsigned char)s[p + k])) ok = 0;
+        if (ok) return p + 5;
+    }
+    if (c == 'U' && p + 8 < len) {
+        int ok = 1;
+        for (int k = 1; k <= 8; k++) if (!is_hex((unsigned char)s[p + k])) ok = 0;
+        if (ok) return p + 9;
+    }
+    if (is_oct(c)) {
+        int e = p;
+        for (int k = 0; k < 3 && e < len && is_oct((unsigned char)s[e]); k++) e++;
+        return e;
+    }
+    return p + 1;
+}
+
+// C_FORMAT: %(%|[-+ #0]*(\d+|\*)?(\.(\d+|\*))?(hh|h|ll|l|L|z|j|t)?[diouxXfFeEgGaAcspn]); returns end or -1
+static int c_format_end(const char* s, int len, int i) {
+    if (i + 1 < len && s[i + 1] == '%') return i + 2;
+    int p = i + 1;
+    while (p < len && in_set((unsigned char)s[p], "-+ #0")) p++;
+    if (p < len && s[p] == '*') p++;
+    else while (p < len && is_dig((unsigned char)s[p])) p++;
+    if (p < len && s[p] == '.') {
+        int q = p + 1;
+        if (q < len && s[q] == '*') p = q + 1;
+        else if (q < len && is_dig((unsigned char)s[q])) {
+            p = q;
+            while (p < len && is_dig((unsigned char)s[p])) p++;
+        }
+    }
+    if (p + 1 < len && ((s[p] == 'h' && s[p + 1] == 'h') || (s[p] == 'l' && s[p + 1] == 'l'))) p += 2;
+    else if (p < len && in_set((unsigned char)s[p], "hlLztj")) p++;
+    if (p < len && in_set((unsigned char)s[p], "diouxXfFeEgGaAcspn")) return p + 1;
+    return -1;
+}
+
+// C_NUMBER: hex | binary | decimal with optional exponent, then suffix [uUlLfFzZ]*
+static int c_number_end(const char* s, int len, int i) {
+    int p = i;
+    int done = 0;
+    if (s[p] == '0' && p + 2 < len && (s[p + 1] == 'x' || s[p + 1] == 'X') &&
+        (is_hex((unsigned char)s[p + 2]) || s[p + 2] == '\'')) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '\'')) p++;
+        done = 1;
+    } else if (s[p] == '0' && p + 2 < len && (s[p + 1] == 'b' || s[p + 1] == 'B') &&
+               (s[p + 2] == '0' || s[p + 2] == '1' || s[p + 2] == '\'')) {
+        p += 2;
+        while (p < len && (s[p] == '0' || s[p] == '1' || s[p] == '\'')) p++;
+        done = 1;
+    }
+    if (!done) {
+        if (is_dig((unsigned char)s[p])) {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '\'')) p++;
+            if (p < len && s[p] == '.') p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '\'')) p++;
+        } else {                                   // '.' followed by a digit
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '\'')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    while (p < len && in_set((unsigned char)s[p], "uUlLfFzZ")) p++;
+    return p;
+}
+
+static int find2(const char* s, int len, int from, char a, char b) {
+    for (int i = from; i + 1 < len; i++)
+        if (s[i] == a && s[i + 1] == b) return i;
+    return -1;
+}
+
+static int lex_c_string(SynRunList* o, const char* s, int len, int start) {
+    if (unterminated(s, len, start, '"')) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int seg = start;
+    int i = start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = c_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == '%') {
+            int e = c_format_end(s, len, i);
+            if (e > i) {
+                emit(o, SK_STR, seg, i);
+                emit(o, SK_ESC, i, e);
+                i = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (c == '"') {
+            emit(o, SK_STR, seg, i + 1);
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+static const char* const C_DECLARERS[]   = { "struct", "union", "enum" };
+static const char* const CPP_DECLARERS[] = { "class", "namespace", "typename" };
+static const char* const PP_INCLUDE[] = { "include", "include_next", "import" };
+static const char* const PP_MACRO[]   = { "define", "undef", "ifdef", "ifndef" };
+
+static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) {
+    int i = 0;
+    int declarer = 0;
+    if (st->block) {
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    } else {
+        // ^(\s*)(#\s*)([A-Za-z_]\w*)?
+        int p = 0;
+        while (p < len && is_space((unsigned char)s[p])) p++;
+        if (p < len && s[p] == '#') {
+            int hs = p + 1;
+            while (hs < len && is_space((unsigned char)s[hs])) hs++;
+            int de = hs;
+            if (de < len && is_ident0((unsigned char)s[de])) {
+                while (de < len && is_word((unsigned char)s[de])) de++;
+            }
+            emit(o, SK_PP, p, de);
+            i = de;
+            int dn = de - hs;
+            if (dn > 0 && IN(s + hs, dn, PP_INCLUDE)) {
+                // ^(\s*)(<[^>\n]*>|"[^"\n]*") on the rest of the line
+                int q = i;
+                while (q < len && is_space((unsigned char)s[q])) q++;
+                if (q < len && s[q] == '<') {
+                    int close = -1;
+                    for (int k = q + 1; k < len; k++) if (s[k] == '>') { close = k; break; }
+                    if (close >= 0) { emit(o, SK_STR, q, close + 1); i = close + 1; }
+                } else if (q < len && s[q] == '"') {
+                    int close = -1;
+                    for (int k = q + 1; k < len; k++) if (s[k] == '"') { close = k; break; }
+                    if (close >= 0) { emit(o, SK_STR, q, close + 1); i = close + 1; }
+                }
+            } else if (dn > 0 && IN(s + hs, dn, PP_MACRO)) {
+                // ^(\s+)([A-Za-z_]\w*) on the rest of the line
+                int q = i;
+                while (q < len && is_space((unsigned char)s[q])) q++;
+                if (q > i && q < len && is_ident0((unsigned char)s[q])) {
+                    int ne = q;
+                    while (ne < len && is_word((unsigned char)s[ne])) ne++;
+                    emit(o, SK_CONST, q, ne);
+                    i = ne;
+                }
+            }
+        }
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) {
+                emit(o, SK_COM, i, len);
+                st->block = 1;
+                return;
+            }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '"') { i = lex_c_string(o, s, len, i); continue; }
+        if (ch == '\'') {
+            int e = c_char_end(s, len, i);
+            if (e > 0) { emit(o, SK_STR, i, e); i = e; }
+            else i++;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            i++;
+            declarer = 0;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = c_number_end(s, len, i);
+            if (e > i) { emit(o, SK_NUM, i, e); i = e; continue; }
+        } else if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            int wn = e - i;
+            const char* w = s + i;
+            int scoped = i >= 2 && s[i - 1] == ':' && s[i - 2] == ':';
+            int kind;
+            if (IN(w, wn, C_CONTROL) || (cpp && IN(w, wn, CPP_CONTROL))) kind = SK_KW;
+            else if (IN(w, wn, C_KEYWORDS) || (cpp && IN(w, wn, CPP_KEYWORDS))) kind = SK_CONST;
+            else if ((wn >= 2 && w[wn - 2] == '_' && w[wn - 1] == 't') || declarer) kind = SK_TY;
+            else {
+                int scope = 0;
+                if (cpp) {
+                    int k = e;
+                    while (k < len && is_space((unsigned char)s[k])) k++;
+                    scope = k + 1 < len && s[k] == ':' && s[k + 1] == ':';
+                }
+                if (scope) kind = SK_LIB;
+                else if (is_call(s, len, e)) kind = SK_FN;
+                else if (scoped && ((w[0] >= 'A' && w[0] <= 'Z') || IN(w, wn, CPP_STD_TYPES))) kind = SK_TY;
+                else if (looks_like_type(w, wn, s + e, len - e)) kind = SK_TY;
+                else if (all_caps(w, wn)) kind = SK_CONST;
+                else kind = SK_ID;
+            }
+            declarer = IN(w, wn, C_DECLARERS) || (cpp && IN(w, wn, CPP_DECLARERS));
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
+// bash
+static const char* const BASH_KW[] = { "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
+                                       "case", "esac", "in", "select", "function", "time", "coproc" };
+static const char* const BASH_CMD_AFTER[] = { "if", "then", "elif", "else", "while", "until", "do", "time" };
+
+static int bash_word_char(int c) {
+    return !(is_space(c) || in_set(c, "\"'`$;|&<>(){}[]#\\=")) && c != 0;
+}
+
+// BASH_EXPAND at '$'; returns end or -1
+static int bash_expand_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return -1;
+    int c = (unsigned char)s[p];
+    if (c == '{') {
+        for (int k = p + 1; k < len; k++) {
+            if (s[k] == '}') return k + 1;
+            if (s[k] == '\n') break;
+        }
+        return -1;
+    }
+    if (is_ident0(c)) return ident_end(s, len, p);
+    if (is_dig(c) || in_set(c, "@*#?!$-")) return p + 1;
+    return -1;
+}
+
+// BASH_FLAG: --(?=\s|$) | --?[A-Za-z][\w.+-]*(=[^\s"'`;|&()<>]*)? ; returns end or -1
+static int bash_flag_end(const char* s, int len, int i) {
+    if (i + 1 < len && s[i + 1] == '-' && (i + 2 >= len || is_space((unsigned char)s[i + 2]))) return i + 2;
+    int p = i + 1;
+    if (p < len && s[p] == '-') p++;
+    if (!(p < len && isalpha((unsigned char)s[p]))) return -1;
+    p++;
+    while (p < len && (is_word((unsigned char)s[p]) || s[p] == '.' || s[p] == '+' || s[p] == '-')) p++;
+    if (p < len && s[p] == '=') {
+        p++;
+        while (p < len && !is_space((unsigned char)s[p]) && !in_set((unsigned char)s[p], "\"'`;|&()<>")) p++;
+    }
+    return p;
+}
+
+// BASH_HEREDOC: <<(-?)\s*(['"]?)([A-Za-z_]\w*)\2 at i; returns end or -1
+static int bash_heredoc(const char* s, int len, int i, int* dash, const char** tag, int* tag_len) {
+    int p = i + 2;
+    *dash = 0;
+    if (p < len && s[p] == '-') { *dash = 1; p++; }
+    while (p < len && is_space((unsigned char)s[p])) p++;
+    int qc = 0;
+    if (p < len && (s[p] == '\'' || s[p] == '"')) { qc = s[p]; p++; }
+    if (!(p < len && is_ident0((unsigned char)s[p]))) return -1;
+    int ts = p;
+    int te = ident_end(s, len, p);
+    p = te;
+    if (qc) {
+        if (!(p < len && s[p] == qc)) return -1;
+        p++;
+    }
+    *tag = s + ts;
+    *tag_len = te - ts;
+    return p;
+}
+
+// bash string rule; returns the end offset
+static int lex_bash_string(SynRunList* o, const char* s, int len, int start, int quote, int inside, SynState* st) {
+    int seg = start;
+    int i = inside ? start : start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (quote == '"') {
+            if (c == '\\' && i + 1 < len) {
+                emit(o, SK_STR, seg, i);
+                emit(o, SK_ESC, i, i + 2);
+                i += 2;
+                seg = i;
+                continue;
+            }
+            if (c == '$') {
+                int e = bash_expand_end(s, len, i);
+                if (e > i) {
+                    emit(o, SK_STR, seg, i);
+                    emit(o, SK_INTERP, i, e);
+                    i = e;
+                    seg = i;
+                    continue;
+                }
+            }
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, i + 1);
+            st->quote = 0;
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = (uint8_t)quote;
+    return len;
+}
+
+static void lex_bash(SynRunList* o, const char* s, int len, SynState* st) {
+    if (st->heredoc) {
+        int ts = 0;
+        if (st->heredoc_dash) while (ts < len && s[ts] == '\t') ts++;
+        int tl = len - ts;
+        if (tl == st->heredoc_len && memcmp(s + ts, st->heredoc_tag, (size_t)tl) == 0) {
+            st->heredoc = 0;
+            emit(o, SK_PP, 0, len);
+        } else {
+            emit(o, SK_STR, 0, len);
+        }
+        return;
+    }
+
+    int i = 0;
+    int command = !st->cont && !st->quote;
+    int name_next = 0;
+    st->cont = 0;
+    if (st->quote) i = lex_bash_string(o, s, len, 0, st->quote, 1, st);
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        int word_start = i == 0 || is_space((unsigned char)s[i - 1]) || in_set((unsigned char)s[i - 1], ";|&(");
+
+        if (ch == '#' && word_start) { emit(o, SK_COM, i, len); return; }
+        if (ch == '"' || ch == '\'') {
+            i = lex_bash_string(o, s, len, i, ch, 0, st);
+            command = 0;
+            continue;
+        }
+        if (ch == '$') {
+            int e = bash_expand_end(s, len, i);
+            if (e > i) { emit(o, SK_VAR, i, e); i = e; command = 0; continue; }
+            i++;
+            continue;
+        }
+        if (ch == '\\') {
+            if (i + 1 >= len) { st->cont = 1; i++; continue; }
+            emit(o, SK_ESC, i, i + 2);
+            i += 2;
+            command = 0;
+            continue;
+        }
+        if (ch == '<' && i + 1 < len && s[i + 1] == '<' &&
+            (i + 2 >= len || (s[i + 2] != '<' && s[i + 2] != '('))) {
+            int dash = 0;
+            const char* tag = NULL;
+            int tag_len = 0;
+            int e = bash_heredoc(s, len, i, &dash, &tag, &tag_len);
+            if (e > 0) {
+                st->heredoc = 1;
+                st->heredoc_dash = (uint8_t)dash;
+                st->heredoc_len = (uint8_t)(tag_len < SYN_HEREDOC_MAX ? tag_len : SYN_HEREDOC_MAX - 1);
+                memcpy(st->heredoc_tag, tag, st->heredoc_len);
+                i = e;
+                continue;
+            }
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            int case_pattern = ch == ')' && !(st->depth && st->stack[st->depth - 1] == ')');
+            bracket(o, st, ch, 1, 0, i);
+            if (ch == '(' || case_pattern) command = 1;
+            else if (ch == '{') command = i + 1 >= len || is_space((unsigned char)s[i + 1]);
+            else command = 0;
+            i++;
+            continue;
+        }
+        if (ch == ';' || ch == '|' || (ch == '&' && !(i > 0 && (s[i - 1] == '>' || s[i - 1] == '<')))) {
+            command = 1;
+            i++;
+            continue;
+        }
+        if (ch == '-' && (i == 0 || is_space((unsigned char)s[i - 1]))) {
+            int e = bash_flag_end(s, len, i);
+            if (e > i) { emit(o, SK_OPT, i, e); i = e; command = 0; continue; }
+        }
+        if (!bash_word_char(ch)) { i++; continue; }
+
+        int e = i;
+        while (e < len && bash_word_char((unsigned char)s[e])) e++;
+        const char* w = s + i;
+        int wn = e - i;
+        int kind = -1;
+        if (name_next) {
+            kind = SK_FN;
+            name_next = 0;
+            command = 0;
+        } else if (IN(w, wn, BASH_KW) && (command || (wn == 2 && w[0] == 'i' && w[1] == 'n'))) {
+            kind = SK_KW;
+            command = IN(w, wn, BASH_CMD_AFTER);
+            name_next = wn == 8 && memcmp(w, "function", 8) == 0;
+        } else if (command && wn == 1 && w[0] == '!') {
+            // a leading '!' keeps command position and gets no color
+        } else if (command && e < len && s[e] == ')') {
+            command = 0;
+        } else if (command) {
+            kind = (e < len && s[e] == '=') ? SK_VAR : SK_FN;
+            command = 0;
+        } else {
+            int digits = 1;
+            for (int k = 0; k < wn; k++) if (!is_dig((unsigned char)w[k])) digits = 0;
+            if (digits) kind = SK_NUM;
+            command = 0;
+        }
+        if (kind >= 0) emit(o, kind, i, e);
+        i = e;
+    }
+}
+
+// entry point
+void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
+    out->n = 0;
+    out->cursor = 0;
+    switch (lang) {
+        case SYN_SINTER: lex_sinter(out, line, len, st); break;
+        case SYN_C:      lex_c(out, line, len, st, 0);   break;
+        case SYN_CPP:    lex_c(out, line, len, st, 1);   break;
+        case SYN_BASH:   lex_bash(out, line, len, st);   break;
+        default:         break;
+    }
+    // trailing plain text up to the end of the line
+    if (out->cursor < len) push_run(out, SK_PLAIN, out->cursor, len);
+    out->cursor = len;
+}

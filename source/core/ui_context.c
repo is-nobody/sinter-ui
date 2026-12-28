@@ -41,7 +41,7 @@ UiContext* sinter_ui_context_create(void) {
         "nodes", "selected", "indent", "expanded",
         "tabs", "closeable", "add_button", "reorder",
         "tooltip", "tooltip_delay", "left", "right", "text", "title", "collapsed", "gutter", "resizable", "step",
-        "size", "icon", "overlay"
+        "size", "icon", "overlay", "language"
     };
     if (!uival_string_intern_table_init(&ctx->intern_table)) {          // intern storage for field names
         free(ctx);
@@ -66,6 +66,8 @@ static void free_state_entry(WidgetState* s) {
     free(s->undo_stack);
     free(s->redo_stack);
     free(s->input_buf);
+    free(s->syn_states);
+    syn_runs_free(&s->syn_runs);
     free(s->tab_anim_x);
     free(s->tab_anim_w);
     free(s->line_starts);

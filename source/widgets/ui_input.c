@@ -51,6 +51,43 @@ int ta_line_cache_find(const WidgetState* s, int byte_pos) {
     return lo;
 }
 
+// marks lexer states from line `first` onward as stale
+void ta_syntax_invalidate(WidgetState* s, int first) {
+    if (first < 0) first = 0;
+    if (s->syn_valid > first) s->syn_valid = first;
+}
+
+// brings the lexer states up to line `upto` for the current buffer; upto must be
+// at most line_count. states[k] is the lexer state at the start of line k
+void ta_syntax_ensure(WidgetState* s, const char* buf, int len, int lang, int upto) {
+    if (s->syn_lang != lang) {
+        s->syn_lang = lang;
+        s->syn_valid = 0;
+    }
+    if (upto > s->line_count) upto = s->line_count;
+    if (upto + 1 > s->syn_cap) {
+        int nc = s->syn_cap > 0 ? s->syn_cap * 2 : 64;
+        while (nc < upto + 1) nc *= 2;
+        SynState* ns = (SynState*)realloc(s->syn_states, (size_t)nc * sizeof(SynState));
+        if (!ns) { s->syn_valid = 0; return; }      // OOM: the renderer draws plain text
+        s->syn_states = ns;
+        s->syn_cap = nc;
+    }
+    if (s->syn_valid == 0) {
+        syn_state_reset(&s->syn_states[0]);
+        s->syn_valid = 1;
+    }
+    while (s->syn_valid < upto) {
+        int k = s->syn_valid - 1;                   // lex line k: states[k] -> states[k + 1]
+        int a = s->line_starts[k];
+        int b = (k + 1 < s->line_count) ? s->line_starts[k + 1] - 1 : len;   // drop the '\n'
+        SynState st = s->syn_states[k];
+        syn_lex_line(lang, buf + a, b - a, &st, &s->syn_runs);
+        s->syn_states[k + 1] = st;
+        s->syn_valid++;
+    }
+}
+
 // grows line_starts capacity if the new count would overflow it
 static int line_cache_reserve(WidgetState* s, int want) {
     if (want <= s->line_cap) return 1;
@@ -67,9 +104,10 @@ static int line_cache_reserve(WidgetState* s, int want) {
 static void line_cache_splice(WidgetState* s, int offset,
                               const char* text, int len,
                               int removed, int removed_newlines) {
-    if (!s->line_cache_valid) return;                      // cold cache: rebuild on demand
+    if (!s->line_cache_valid) { s->syn_valid = 0; return; }  // cold cache: rebuild on demand
 
     int line_idx = ta_line_cache_find(s, offset);
+    ta_syntax_invalidate(s, line_idx + 1);       // lexer states past the edited line are stale
 
     int newlines = 0;
     for (int i = 0; i < len; i++) if (text[i] == '\n') newlines++;
@@ -104,7 +142,7 @@ static void line_cache_splice(WidgetState* s, int offset,
     // splice in the new entries for '\n's in the inserted text
     if (newlines > 0) {
         if (!line_cache_reserve(s, s->line_count + newlines)) {
-            s->line_cache_valid = false;
+            s->line_cache_valid = false; s->syn_valid = 0;
             return;
         }
         int tail = s->line_count - (line_idx + 1);
@@ -165,7 +203,7 @@ void sync_input_buffer(Widget* w, WidgetState* s, const char* sval, int slen) {
     s->input_cap  = cap;
     s->input_hash = h_desc;
     s->desc_hash  = h_desc;
-    s->line_cache_valid = false;
+    s->line_cache_valid = false; s->syn_valid = 0;
     w->input_value.ptr = s->input_buf;
     w->input_value.len = s->input_len;
 }
@@ -236,7 +274,7 @@ void input_set_buffer(UiContext* ctx, Widget* w, char* buf, int len) {
     s->input_cap = len + 1;                                 // buf was malloc'd at len + 1
     s->input_hash = ui_hash_str_sampled(0xCBF29CE484222325ULL, buf, len);
     s->desc_hash  = s->input_hash;
-    s->line_cache_valid = false;                            // buffer changed: rebuild lazily
+    s->line_cache_valid = false; s->syn_valid = 0;                            // buffer changed: rebuild lazily
     w->input_value.ptr = buf;
     w->input_value.len = len;
 }
