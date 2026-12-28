@@ -441,9 +441,15 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                     if (has_sel && li >= sel_first_line && li <= sel_last_line) {
                         int s0 = sel_start > line_start ? sel_start : line_start;
                         int s1 = sel_end   < line_end   ? sel_end   : line_end;
-                        if (s0 < s1) {
+                        // the line's '\n' sits at line_end: selected when the selection covers it
+                        bool nl_sel = next_start > line_end && sel_start <= line_end && sel_end > line_end;
+                        if (s0 < s1 || nl_sel) {
                             float x0 = x + pad_x + gutter_w + ui_text_measure_cached(ctx, buf + line_start, s0 - line_start, fs);
                             float x1 = x + pad_x + gutter_w + ui_text_measure_cached(ctx, buf + line_start, s1 - line_start, fs);
+                            if (nl_sel) {
+                                // the newline is drawn as one space wide, like other editors
+                                x1 += ctx->font ? ui_text_measure_cached(ctx, " ", 1, fs) : fs * 0.5f;
+                            }
                             ui_painter_fill_rect((int)x0, ly, (int)(x1 - x0), lh, UI_C_SEL_BG);
                         }
                     }
