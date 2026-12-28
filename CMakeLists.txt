@@ -19,7 +19,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # options
 option(SINTERUI_BUILD_SHARED "Build Sinter UI as a shared library instead of static" OFF)
 option(SINTERUI_ENABLE_METRICS "Compile the debug instrumentation counters into the library" OFF)
-option(SINTERUI_EMBED_FONT "Embed the builtin Sinter font (source/sinter-font.ttf) into the library" ON)
+option(SINTERUI_EMBED_FONT "Embed the builtin Sinter font (built from sinter-font) into the library" ON)
 
 # 3D graphics host API
 option(SINTERUI_ENABLE_3D_API "Build the 3D graphics host API" OFF)
@@ -133,46 +133,47 @@ if(SINTERUI_ENABLE_3D_API)
     list(APPEND SINTERUI_SOURCES source/render/ui_overlay.c)
 endif()
 
-# builtin font
-set(SINTERUI_FONT_TTF "${CMAKE_CURRENT_SOURCE_DIR}/source/sinter-font.ttf")
+# builtin font: built from sinter-font and embedded as a byte array
+set(SINTERUI_FONT_DIR "" CACHE PATH "Local Sinter Font checkout; leave empty to fetch it")
+
+set(SINTERUI_FONT_TTF "${CMAKE_CURRENT_BINARY_DIR}/generated/sinter-font.ttf")
 set(SINTERUI_FONT_GEN "${CMAKE_CURRENT_BINARY_DIR}/generated/ui_font_data.c")
 
 if(SINTERUI_EMBED_FONT)
-    if(NOT EXISTS "${SINTERUI_FONT_TTF}")
-        message(FATAL_ERROR "SINTERUI_EMBED_FONT is ON but the builtin font is missing: ${SINTERUI_FONT_TTF}")
+    if(SINTERUI_FONT_DIR)
+        add_subdirectory(${SINTERUI_FONT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/sinter-font EXCLUDE_FROM_ALL)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(sinterfont
+            GIT_REPOSITORY https://github.com/is-nobody/sinter-font.git
+            GIT_TAG        main)
+        FetchContent_MakeAvailable(sinterfont)
     endif()
 
-    # slurp the ttf as lowercase hex and measure it
-    file(READ "${SINTERUI_FONT_TTF}" SINTERUI_FONT_HEX HEX)
-    string(LENGTH "${SINTERUI_FONT_HEX}" SINTERUI_FONT_HEX_LEN)
-    if(SINTERUI_FONT_HEX_LEN LESS 24)
-        message(FATAL_ERROR "builtin font is not a usable ttf: ${SINTERUI_FONT_TTF}")
-    endif()
+    # the ttf is written by the sinter-font tool
+    add_custom_command(OUTPUT "${SINTERUI_FONT_TTF}"
+        COMMAND $<TARGET_FILE:sinter-font-bin> "${SINTERUI_FONT_TTF}"
+        DEPENDS sinter-font-bin)
 
-    # hex pairs become c initializers, 32 bytes per line for a reviewable diff
-    set(SINTERUI_FONT_NL "
-")
-    set(SINTERUI_FONT_INITIALIZER "")
-    set(SINTERUI_FONT_OFF 0)
-    while(SINTERUI_FONT_OFF LESS SINTERUI_FONT_HEX_LEN)
-        string(SUBSTRING "${SINTERUI_FONT_HEX}" ${SINTERUI_FONT_OFF} 64 SINTERUI_FONT_CHUNK)
-        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," SINTERUI_FONT_CHUNK "${SINTERUI_FONT_CHUNK}")
-        string(APPEND SINTERUI_FONT_INITIALIZER "    ${SINTERUI_FONT_CHUNK}${SINTERUI_FONT_NL}")
-        math(EXPR SINTERUI_FONT_OFF "${SINTERUI_FONT_OFF} + 64")
-    endwhile()
-    math(EXPR SINTERUI_FONT_BYTE_LEN "${SINTERUI_FONT_HEX_LEN} / 2")
+    # the ttf becomes a C byte array; this runs at build time, so it lives in a script
+    set(SINTERUI_FONT_EMBED "${CMAKE_CURRENT_BINARY_DIR}/generated/embed_font.cmake")
+    file(WRITE "${SINTERUI_FONT_EMBED}" [[
+file(READ "${TTF}" hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+string(LENGTH "${hex}" length)
+math(EXPR size "${length} / 2")
+file(WRITE "${OUT}" "#include <stddef.h>\n#include <stdint.h>\n\n")
+file(APPEND "${OUT}" "const uint8_t ui_font_embedded_bytes[${size}] = {${bytes}};\n")
+file(APPEND "${OUT}" "const size_t ui_font_embedded_size = ${size};\n")
+]])
 
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/sinter_font_data.c.in"
-                   "${SINTERUI_FONT_GEN}" @ONLY)
-
-    # a changed ttf must re-run cmake and regenerate the data
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SINTERUI_FONT_TTF}")
-    message(STATUS "Builtin font: embedding ${SINTERUI_FONT_BYTE_LEN} bytes from source/sinter-font.ttf")
+    add_custom_command(OUTPUT "${SINTERUI_FONT_GEN}"
+        COMMAND ${CMAKE_COMMAND} -DTTF=${SINTERUI_FONT_TTF} -DOUT=${SINTERUI_FONT_GEN} -P ${SINTERUI_FONT_EMBED}
+        DEPENDS "${SINTERUI_FONT_TTF}" "${SINTERUI_FONT_EMBED}")
 else()
-    # embedding off: empty symbols keep ui_font_load_embedded linkable
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/sinter_font_data_empty.c.in"
-                   "${SINTERUI_FONT_GEN}" @ONLY)
-    message(STATUS "Builtin font: not embedded (SINTERUI_EMBED_FONT=OFF)")
+    file(WRITE "${SINTERUI_FONT_GEN}" "#include <stddef.h>\n#include <stdint.h>\n\n")
+    file(APPEND "${SINTERUI_FONT_GEN}" "const uint8_t ui_font_embedded_bytes[1] = { 0 };\n")
+    file(APPEND "${SINTERUI_FONT_GEN}" "const size_t ui_font_embedded_size = 0;\n")
 endif()
 
 list(APPEND SINTERUI_SOURCES ${SINTERUI_FONT_GEN})
