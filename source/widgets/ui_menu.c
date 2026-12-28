@@ -169,10 +169,34 @@ void menu_draw_arrow_right(int cx, int cy, uint32_t c) {
     }
 }
 
-// paints one dropdown panel with the given hover indices
+// paints a row highlight at the given alpha; full alpha uses the crisp path
+static void menu_fill_hover(int x, int y, int w, int h, float a) {
+    if (a >= 1.0f)
+        ui_painter_fill_round(x, y, w, h, UI_MENU_ROW_RADIUS, UI_C_ACCENT);
+    else
+        ui_layer_draw(NULL, UI_C_ACCENT, x, y, w, h, UI_MENU_ROW_RADIUS,
+                      0.0f, 0.0f, 1.0f, 0.0f, a);
+}
+
+// true while any row of this panel is still easing toward its target
+bool menu_hover_fade_busy(const UiMenuHoverFade* f) {
+    for (int i = 0; i < MENU_FADE_ROWS; i++)
+        if (f->row[i].v != f->row[i].to) return true;
+    return false;
+}
+
+// drops every row to rest; for a panel that is not on screen
+void menu_hover_fade_clear(UiMenuHoverFade* f) {
+    memset(f, 0, sizeof(*f));
+}
+
+// paints one dropdown panel with the given hover indices; fade, when given,
+// eases each row's hover highlight in and out instead of snapping
 void menu_draw_dropdown_panel(UiContext* ctx, UiMenuItem* items, int count,
                               int px, int py, int pw, int ph,
-                              int hover_idx, int open_submenu_idx) {
+                              int hover_idx, int open_submenu_idx,
+                              UiMenuHoverFade* fade) {
+    double now = sinter_ui_monotonic_seconds();   // fades run on the wall clock
     ui_painter_fill_round(px, py, pw, ph, UI_MENU_DROP_RADIUS, UI_C_MENU_DROP_BG);
     ui_painter_stroke_round(px, py, pw, ph, UI_MENU_DROP_RADIUS, UI_C_MENU_DROP_BORDER);
 
@@ -185,18 +209,19 @@ void menu_draw_dropdown_panel(UiContext* ctx, UiMenuItem* items, int count,
             y += UI_MENU_SEP_H;
             continue;
         }
-        if (i == open_submenu_idx)
-            ui_painter_fill_round(px + UI_MENU_ITEM_INSET_X,
-                                  y  + UI_MENU_ITEM_INSET_Y,
-                                  pw - 2 * UI_MENU_ITEM_INSET_X,
-                                  UI_MENU_ITEM_H - 2 * UI_MENU_ITEM_INSET_Y,
-                                  UI_MENU_ROW_RADIUS, UI_C_ACCENT);
-        else if (i == hover_idx)
-            ui_painter_fill_round(px + UI_MENU_ITEM_INSET_X,
-                                  y  + UI_MENU_ITEM_INSET_Y,
-                                  pw - 2 * UI_MENU_ITEM_INSET_X,
-                                  UI_MENU_ITEM_H - 2 * UI_MENU_ITEM_INSET_Y,
-                                  UI_MENU_ROW_RADIUS, UI_C_PANEL_ALT);
+        int hx = px + UI_MENU_ITEM_INSET_X, hy = y + UI_MENU_ITEM_INSET_Y;
+        int hw = pw - 2 * UI_MENU_ITEM_INSET_X;
+        int hh = UI_MENU_ITEM_H - 2 * UI_MENU_ITEM_INSET_Y;
+        // a row is lit while hovered or while its submenu is open. The path
+        // marks every hovered row as "open", leaf rows included, so the lit
+        // state is the union of the two and the fade keys off it.
+        bool lit = (i == hover_idx || i == open_submenu_idx);
+        if (fade && i < MENU_FADE_ROWS) {
+            UiTween* t = &fade->row[i];
+            ui_tween_step(t, lit ? 1.0f : 0.0f, MENU_HOVER_SEC, now);
+            if (t->v > 0.0f) menu_fill_hover(hx, hy, hw, hh, t->v);
+        } else if (lit)
+            ui_painter_fill_round(hx, hy, hw, hh, UI_MENU_ROW_RADIUS, UI_C_ACCENT);
 
         if (items[i].label) {
             float tx   = (float)(px + UI_MENU_ITEM_PAD);
@@ -224,12 +249,12 @@ void menu_draw_dropdown_panel(UiContext* ctx, UiMenuItem* items, int count,
 }
 
 // recursively paints an open submenu chain below the given parent
-void menu_draw_submenu_chain(UiContext* ctx, UiMenuPath* path, int depth,
-                             UiMenuItem* parent_items, int parent_idx,
-                             int parent_x, int parent_y, int parent_w,
-                             int mouse_x, int mouse_y) {
-    if (depth >= 8 || parent_idx < 0) return;
-    if (!parent_items[parent_idx].submenu) return;
+int menu_draw_submenu_chain(UiContext* ctx, UiMenuPath* path, int depth,
+                            UiMenuItem* parent_items, int parent_idx,
+                            int parent_x, int parent_y, int parent_w,
+                            int mouse_x, int mouse_y, UiMenuHoverFade* fades) {
+    if (depth >= 8 || parent_idx < 0) return depth - 1;
+    if (!parent_items[parent_idx].submenu) return depth - 1;
 
     int sx, sy, sw;
     int sh = menu_measure_submenu(ctx, parent_items, parent_idx,
@@ -241,11 +266,13 @@ void menu_draw_submenu_chain(UiContext* ctx, UiMenuPath* path, int depth,
     int hover     = menu_find_hover_item(ctx, sub, sub_n, sx, sy, sw, sh, mouse_x, mouse_y);
     int next_open = (depth < path->len) ? path->idx[depth] : -1;
 
-    menu_draw_dropdown_panel(ctx, sub, sub_n, sx, sy, sw, sh, hover, next_open);
+    menu_draw_dropdown_panel(ctx, sub, sub_n, sx, sy, sw, sh, hover, next_open,
+                             fades && depth < MENU_FADE_DEPTH ? &fades[depth] : NULL);
 
     if (next_open >= 0 && next_open < sub_n && sub[next_open].submenu_count > 0)
-        menu_draw_submenu_chain(ctx, path, depth + 1, sub, next_open,
-                                sx, sy, sw, mouse_x, mouse_y);
+        return menu_draw_submenu_chain(ctx, path, depth + 1, sub, next_open,
+                                       sx, sy, sw, mouse_x, mouse_y, fades);
+    return depth;
 }
 
 // enqueues a click event for the given leaf item

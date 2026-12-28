@@ -46,13 +46,21 @@ void menu_draw_arrow_right(int cx, int cy, uint32_t c);
 // paints one dropdown panel with the given hover indices
 void menu_draw_dropdown_panel(UiContext* ctx, UiMenuItem* items, int count,
                               int px, int py, int pw, int ph,
-                              int hover_idx, int open_submenu_idx);
+                              int hover_idx, int open_submenu_idx,
+                              UiMenuHoverFade* fade);
+
+// true while any row of this panel is still easing toward its target
+bool menu_hover_fade_busy(const UiMenuHoverFade* f);
+
+// drops every row to rest; for a panel that is not on screen
+void menu_hover_fade_clear(UiMenuHoverFade* f);
 
 // recursively paints an open submenu chain below the given parent
-void menu_draw_submenu_chain(UiContext* ctx, UiMenuPath* path, int depth,
+// returns the depth of the deepest panel it painted, or depth - 1 if none
+int  menu_draw_submenu_chain(UiContext* ctx, UiMenuPath* path, int depth,
                              UiMenuItem* parent_items, int parent_idx,
                              int parent_x, int parent_y, int parent_w,
-                             int mouse_x, int mouse_y);
+                             int mouse_x, int mouse_y, UiMenuHoverFade* fades);
 
 // collects the rects of the open submenu chain below parent_idx, mirroring
 // menu_draw_submenu_chain; returns how many rects were written (at most max)

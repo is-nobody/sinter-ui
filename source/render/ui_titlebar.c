@@ -81,8 +81,40 @@ bool ui_titlebar_button_rect(UiContext* ctx, int id,
     return true;
 }
 
+// blends two 0xAARRGGBB colors; t = 0 gives a, t = 1 gives b; result is opaque
+static uint32_t tb_mix(uint32_t a, uint32_t b, float t) {
+    uint32_t out = 0xFF000000u;
+    for (int sh = 0; sh < 24; sh += 8) {
+        float ca = (float)((a >> sh) & 0xFF);
+        float cb = (float)((b >> sh) & 0xFF);
+        out |= (uint32_t)(ca + (cb - ca) * t + 0.5f) << sh;
+    }
+    return out;
+}
+
+// true while a titlebar button's hover fade is still easing
+bool ui_titlebar_animating(UiContext* ctx) {
+    if (!ctx->custom_chrome) return false;
+    for (int i = 0; i < 3; i++)
+        if (ctx->tb_hover[i].v != ctx->tb_hover[i].to) return true;
+    return false;
+}
+
+// damages the easing buttons so the titlebar keeps moving
+void ui_titlebar_tick(UiContext* ctx) {
+    if (!ui_titlebar_animating(ctx)) return;
+    for (int i = 0; i < 3; i++) {
+        if (ctx->tb_hover[i].v == ctx->tb_hover[i].to) continue;
+        int x, y, w, h;
+        if (ui_titlebar_button_rect(ctx, i + 1, &x, &y, &w, &h))
+            ui_overlay_damage_add(ctx, x, y, w, h);
+    }
+    ctx->redraw_needed = true;
+}
+
 // paints the custom titlebar across the top of the framebuffer
 void ui_render_titlebar(UiContext* ctx) {
+    double now = sinter_ui_monotonic_seconds();          // hover fades run on the wall clock
     if (!ctx->custom_chrome) return;                     // feature disabled
 
     int w = ctx->win_w;
@@ -107,22 +139,22 @@ void ui_render_titlebar(UiContext* ctx) {
         int id = i + 1;                                  // 1 min, 2 max, 3 close
         int bx = xs[i];
 
-        uint32_t fg = UI_C_TB_BTN;                       // default icon color
+        // hover eases in and out; a press still snaps to the pressed look
+        UiTween* ht = &ctx->tb_hover[i];
+        ui_tween_step(ht, ctx->tb_hot == id ? 1.0f : 0.0f, MENU_HOVER_SEC, now);
+        uint32_t fg = tb_mix(UI_C_TB_BTN, 0xFFFFFFFFu, ht->v);     // icon brightens
+        uint32_t bg = tb_mix(UI_C_TB_BG, UI_C_TB_BTN_HOV, ht->v);  // background fades in
         if (ctx->tb_active == id) {
-            ui_painter_fill_round(bx, by, sz, sz, 6, UI_C_TB_BTN_ACT);
-            fg = 0xFFFFFFFFu;
-        } else if (ctx->tb_hot == id) {
-            ui_painter_fill_round(bx, by, sz, sz, 6, UI_C_TB_BTN_HOV);
+            bg = UI_C_TB_BTN_ACT;
             fg = 0xFFFFFFFFu;
         }
+        if (bg != UI_C_TB_BG)
+            ui_painter_fill_round(bx, by, sz, sz, 6, bg);
 
         int cx = bx + sz / 2;
         int cy = by + sz / 2;
 
-        // erase color for the restore notch; tracks the button background
-        uint32_t bg = UI_C_TB_BG;
-        if (ctx->tb_active == id)      bg = UI_C_TB_BTN_ACT;
-        else if (ctx->tb_hot == id)    bg = UI_C_TB_BTN_HOV;
+        // erase color for the restore notch; always matches the button background above
 
         if (id == 1) {                                   // minimize: 10x1 pixel line
             ui_painter_fill_rect(cx - 5, cy, 10, 1, fg);

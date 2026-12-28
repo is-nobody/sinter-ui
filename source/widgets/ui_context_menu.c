@@ -99,6 +99,7 @@ void ui_context_menu_set(UiContext* ctx, Value items_descr, int px, int py) {
     cm->py         = py;
     cm->hover_idx  = -1;
     menu_path_reset(&cm->path, 0);
+    memset(cm->hover_fade, 0, sizeof(cm->hover_fade));   // fades start at rest
     cm->anim_t     = 0.0;
     cm->open_started_at = sinter_ui_monotonic_seconds();
 
@@ -150,12 +151,32 @@ void ui_context_menu_render(UiContext* ctx) {
     int next_open = (cm->path.len > 0) ? cm->path.idx[0] : -1;
 
     menu_draw_dropdown_panel(ctx, cm->items, cm->item_count,
-                             px, py, pw, ph, hover, next_open);
+                             px, py, pw, ph, hover, next_open, &cm->hover_fade[0]);
 
+    int last = 0;                                       // deepest panel painted
     if (next_open >= 0 && next_open < cm->item_count &&
         cm->items[next_open].submenu_count > 0)
-        menu_draw_submenu_chain(ctx, &cm->path, 1, cm->items, next_open,
-                                px, py, pw, ctx->input.x, ctx->input.y);
+        last = menu_draw_submenu_chain(ctx, &cm->path, 1, cm->items, next_open,
+                                       px, py, pw, ctx->input.x, ctx->input.y,
+                                       cm->hover_fade);
+    for (int d = last + 1; d < MENU_FADE_DEPTH; d++)    // closed depths snap to rest
+        menu_hover_fade_clear(&cm->hover_fade[d]);
+}
+
+// true while a row hover fade in the open context menu is still easing
+bool ui_context_menu_animating(UiContext* ctx) {
+    UiContextMenu* cm = &ctx->context_menu;
+    if (!cm->active) return false;
+    for (int d = 0; d < MENU_FADE_DEPTH; d++)
+        if (menu_hover_fade_busy(&cm->hover_fade[d])) return true;
+    return false;
+}
+
+// repaints the context menu while its hover fades are moving
+void ui_context_menu_tick(UiContext* ctx) {
+    if (!ui_context_menu_animating(ctx)) return;
+    ctx->redraw_needed = true;
+    cm_overlay(ctx);                                    // fades repaint the panel
 }
 
 // handles a pointer move while the menu is open; always consumes
@@ -166,25 +187,15 @@ void ui_context_menu_handle_mousemove(UiContext* ctx, int x, int y) {
     int px, py, pw, ph;
     cm_panel_rect(ctx, cm, &px, &py, &pw, &ph);
 
-    int  old_hover    = cm->hover_idx;
-    int  old_path_len = cm->path.len;
-    int  old_path[8]; memcpy(old_path, cm->path.idx, sizeof(old_path));
-
     cm->hover_idx = menu_find_hover_item(ctx, cm->items, cm->item_count,
                                          px, py, pw, ph, x, y);
     menu_update_path_recursive(ctx, &cm->path, 0, cm->items, cm->item_count,
                                px, py, pw, ph, x, y);
 
-    bool changed = (old_hover != cm->hover_idx) ||
-                   (old_path_len != cm->path.len);
-    if (!changed) {
-        for (int i = 0; i < 8; i++)
-            if (old_path[i] != cm->path.idx[i]) { changed = true; break; }
-    }
-    if (changed) {
-        ctx->redraw_needed = true;
-        cm_overlay(ctx);                                    // hover or submenu changed
-    }
+    // every move repaints: a row's hover fade may change at any depth,
+    // and the fades run on their own once started
+    ctx->redraw_needed = true;
+    cm_overlay(ctx);
 }
 
 // handles a pointer press while the menu is open; always consumes

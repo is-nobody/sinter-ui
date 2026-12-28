@@ -369,6 +369,14 @@ typedef struct UiMenuPath {
     int len;                                // number of live slots
 } UiMenuPath;
 
+// per-row hover fade for one dropdown panel; each row eases toward "hovered"
+#define MENU_FADE_DEPTH 8                 // submenu depths that can be open
+#define MENU_FADE_ROWS  48                // rows per panel that fade; later rows snap
+#define MENU_HOVER_SEC  0.14f             // hover fade in or out, seconds
+typedef struct UiMenuHoverFade {
+    UiTween row[MENU_FADE_ROWS];          // v eases to 1 while hovered, 0 otherwise
+} UiMenuHoverFade;
+
 // one open context menu; only one at a time
 typedef struct UiContextMenu {
     bool         active;           // true while a menu is on screen
@@ -380,6 +388,7 @@ typedef struct UiContextMenu {
     int          hover_idx;        // hovered top-level item, -1 for none
     double       anim_t;           // 0..1 fade-in phase
     double       open_started_at;  // wall-clock anchor for anim_t
+    UiMenuHoverFade hover_fade[MENU_FADE_DEPTH];  // row hover fades, by depth
 } UiContextMenu;
 
 // cached interned key ids for hot descriptor-field lookups
@@ -518,6 +527,7 @@ typedef struct UiContext {
     bool      custom_chrome;    // true when we draw our own titlebar
     int       tb_hot;           // hovered titlebar button: 0 none, 1 min, 2 max, 3 close
     int       tb_active;        // pressed titlebar button, same encoding
+    UiTween   tb_hover[3];      // hover fade per button: 0 min, 1 max, 2 close
 
     Widget* pool;               // bump-allocated widget storage for this frame
     int     pool_cap;           // allocated capacity of the widget pool
@@ -752,6 +762,12 @@ void ui_layout(UiContext* ctx);
 // draw the custom titlebar into the current framebuffer
 void ui_render_titlebar(UiContext* ctx);
 
+// true while a titlebar button's hover fade is still easing
+bool ui_titlebar_animating(UiContext* ctx);
+
+// damages the easing buttons so the titlebar keeps moving
+void ui_titlebar_tick(UiContext* ctx);
+
 // draw the tree into the current framebuffer
 void ui_render_frame(UiContext* ctx);
 
@@ -938,6 +954,12 @@ bool ui_context_menu_rect(UiContext* ctx, int* out_x, int* out_y, int* out_w, in
 
 // paints the open context menu and its submenu chain
 void ui_context_menu_render(UiContext* ctx);
+
+// true while a row hover fade in the open context menu is still easing
+bool ui_context_menu_animating(UiContext* ctx);
+
+// keeps the context menu repainting while its hover fades move
+void ui_context_menu_tick(UiContext* ctx);
 
 // handles a pointer move while the menu is open; always consumes
 void ui_context_menu_handle_mousemove(UiContext* ctx, int x, int y);

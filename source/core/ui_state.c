@@ -164,6 +164,8 @@ bool ui_animating_main(UiContext* ctx) {
         if (s->btn.v != s->btn.to) return true;            // button/checkbox scaling
     }
     if (ui_menubar_animating(ctx)) return true;            // menu pop-in / pop-out
+    if (ui_context_menu_animating(ctx)) return true;       // context menu hover fades
+    if (ui_titlebar_animating(ctx)) return true;           // titlebar button hover fades
     // Notification popups are separate native windows, but their animation
     // ticks are driven by sinter_ui_pump. Keep the display-clock pacing armed
     // while any notification is moving instead of falling back to idle polling.
@@ -314,6 +316,8 @@ void ui_tick(UiContext* ctx, double dt) {
             ctx->redraw_needed = true;
         }
         ui_menubar_tick(ctx, now);
+        ui_context_menu_tick(ctx);
+        ui_titlebar_tick(ctx);
     }
 
     // caret blink: only the focused widget has a phase
