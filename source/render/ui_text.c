@@ -28,7 +28,7 @@ extern bool g_text_dst_alpha_used;
 typedef struct CacheEntry CacheEntry;
 
 // accessors exposed by ui_font.c
-extern CacheEntry* ui_font_glyph_get(UiFont* f, uint16_t gid, uint16_t size_q);
+extern CacheEntry* ui_font_glyph_get(UiFont* f, uint16_t gid, uint16_t size_q, uint8_t phase);
 extern uint16_t    ui_font_glyph_index_cached(UiFont* f, uint32_t cp);
 extern uint32_t    ui_font_decode_cp(const char* s, int n, int* adv);
 extern int         ui_font_cache_w(CacheEntry* e);
@@ -267,6 +267,55 @@ void ui_text_set_stride(int stride) {
     g_text_stride = stride > 0 ? stride : 0;             // 0 means "fall back to fbw"
 }
 
+// target contrast boost after gamma correction, the same kind of term Skia
+// applies (contrast a + (1-a)*c*a)
+#define UI_TEXT_CONTRAST 0.2f
+
+static float srgb_to_lin(float v) {
+    return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
+}
+static float lin_to_srgb(float v) {
+    return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+}
+
+// coverage map for one text color. glyph edges are blended in linear light
+// against an assumed background (white for dark text, black for light text),
+// so strokes keep their weight in both cases. the map is per color because
+// the correction depends on the text's luminance, not on the glyph.
+static uint8_t g_cov_lut[256];
+static uint32_t g_cov_lut_rgb = 0;
+static bool g_cov_lut_ok = false;
+
+static void build_coverage_lut(uint32_t rgb) {
+    float r = ((rgb >> 16) & 0xFF) / 255.0f;
+    float g = ((rgb >>  8) & 0xFF) / 255.0f;
+    float b = ( rgb        & 0xFF) / 255.0f;
+    float y_lin = 0.2126f * srgb_to_lin(r) + 0.7152f * srgb_to_lin(g) + 0.0722f * srgb_to_lin(b);
+    float src_s = lin_to_srgb(y_lin);                    // text luminance, sRGB encoded
+    float dst_s = src_s < 0.5f ? 1.0f : 0.0f;            // assumed background
+    float src_lin = srgb_to_lin(src_s), dst_lin = srgb_to_lin(dst_s);
+    float denom = src_s - dst_s;
+    // dark text needs more boost: linear-light blending thins it on light backgrounds
+    float contrast = UI_TEXT_CONTRAST * 2.0f * (1.0f - src_s);   // 0 for white text, 2x for black
+    for (int a = 0; a < 256; a++) {
+        float cov = a / 255.0f;
+        float ap = cov;                                  // identity: plain sRGB blend
+        // light text on dark: keep the plain blend. the linear-light mix makes it
+        // heavier than Chromium renders it, and the screenshot shows that clearly.
+        if (src_s < 0.5f && fabsf(denom) >= 0.05f) {
+            float enc = lin_to_srgb(dst_lin + (src_lin - dst_lin) * cov);
+            ap = (enc - dst_s) / denom;                  // alpha that gives the linear-light mix
+        }
+        if (ap < 0.0f) ap = 0.0f;
+        if (ap > 1.0f) ap = 1.0f;
+        ap = ap + (1.0f - ap) * contrast * ap;           // contrast boost, larger for dark text
+        if (ap > 1.0f) ap = 1.0f;
+        g_cov_lut[a] = (uint8_t)(ap * 255.0f + 0.5f);
+    }
+    g_cov_lut_rgb = rgb;
+    g_cov_lut_ok = true;
+}
+
 // draws a utf-8 string into the framebuffer and returns the advance width in pixels
 float ui_text_draw(UiFont* f, uint32_t* fb, int fbw, int fbh,
                    float x, float baseline, const char* s, int n,
@@ -280,8 +329,10 @@ float ui_text_draw(UiFont* f, uint32_t* fb, int fbw, int fbh,
     uint32_t sr = (color >> 16) & 0xFF;
     uint32_t sg = (color >>  8) & 0xFF;
     uint32_t sb =  color        & 0xFF;
+    if (!g_cov_lut_ok || g_cov_lut_rgb != (color & 0xFFFFFF))
+        build_coverage_lut(color & 0xFFFFFF);            // rebuilt only when the color changes
 
-    uint16_t size_q = (uint16_t)(size * 2 + 0.5f);       // quantized size to share cache entries
+    uint16_t size_q = ui_text_size_q(size);                // quantized size to share cache entries
     float pen = x;                                       // running pen position
     int i = 0;
     int base_y = (int)floorf(baseline + 0.5f);           // rounded baseline row
@@ -293,13 +344,17 @@ float ui_text_draw(UiFont* f, uint32_t* fb, int fbw, int fbh,
         // control characters (LF, CR, TAB, ...) have no glyph
         if (cp < 0x20 || cp == 0x7F) {
             uint16_t sp_gid = ui_font_glyph_index_cached(f, ' ');
-            CacheEntry* sp = ui_font_glyph_get(f, sp_gid, size_q);
+            CacheEntry* sp = ui_font_glyph_get(f, sp_gid, size_q, 0);
             pen += ui_font_cache_advance(sp);
             continue;
         }
 
         uint16_t gid = ui_font_glyph_index_cached(f, cp);  // map to a glyph (O(1) for BMP after first touch)
-        CacheEntry* e = ui_font_glyph_get(f, gid, size_q); // fetch or rasterize the bitmap
+        // split the pen into a whole-pixel origin and a 1/N subpixel phase
+        int ipen = (int)floorf(pen);
+        int phase = (int)((pen - ipen) * UI_TEXT_SUBPIXEL_STEPS + 0.5f);
+        if (phase >= UI_TEXT_SUBPIXEL_STEPS) { phase = 0; ipen++; }
+        CacheEntry* e = ui_font_glyph_get(f, gid, size_q, (uint8_t)phase);  // fetch or rasterize
         ui_metrics_glyph();                                         // one glyph blit
         int ew = ui_font_cache_w(e);
         uint16_t* rx0 = ui_font_cache_row_x0(e);
@@ -309,7 +364,7 @@ float ui_text_draw(UiFont* f, uint32_t* fb, int fbw, int fbh,
             int eh = ui_font_cache_h(e);
             int eox = ui_font_cache_off_x(e);
             int eoy = ui_font_cache_off_y(e);
-            int px = (int)floorf(pen + 0.5f) + eox;      // left edge in framebuffer space
+            int px = ipen + eox;                         // left edge in framebuffer space
             int py = base_y - eoy;                       // baseline row in framebuffer space
             for (int yy = 0; yy < eh; yy++) {            // coverage bitmap is stored top-down
                 int cx0 = rx0[yy];                       // tight nonzero span of this row
@@ -333,7 +388,10 @@ float ui_text_draw(UiFont* f, uint32_t* fb, int fbw, int fbh,
 
                 const uint8_t* cov_row = cov + (size_t)yy * ew + x0;
                 uint32_t* dst = fb + (size_t)ty * stride + px + x0;
-                blend_glyph_row(dst, cov_row, x1 - x0, sr, sg, sb, ca);
+                uint8_t mapped[512];                     // glyph bitmaps are at most 512 wide
+                int cnt = x1 - x0;
+                for (int k = 0; k < cnt; k++) mapped[k] = g_cov_lut[cov_row[k]];
+                blend_glyph_row(dst, mapped, cnt, sr, sg, sb, ca);
             }
         }
         pen += ui_font_cache_advance(e);                 // advance the pen

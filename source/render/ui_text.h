@@ -11,6 +11,23 @@
 // opaque loaded truetype font
 typedef struct UiFont UiFont;
 
+// text sizes are quantized to 1/UI_TEXT_SIZE_STEPS of a pixel so that glyph
+// cache entries and advance tables are shared between identical sizes. A
+// quarter-pixel step (was half a pixel) keeps fractional sizes, such as the
+// hover/press animations, close to their true size and advance widths, while
+// still bounding the number of cached bitmaps.
+#define UI_TEXT_SIZE_STEPS 4.0f
+
+// glyphs are positioned at 1/UI_TEXT_SUBPIXEL_STEPS of a pixel horizontally.
+// each glyph is cached once per phase, so spacing follows the true advances
+// instead of drifting up to half a pixel per glyph from whole-pixel rounding.
+#define UI_TEXT_SUBPIXEL_STEPS 4
+
+// quantizes a pixel size to the shared size key used by the glyph cache
+static inline uint16_t ui_text_size_q(float size) {
+    return (uint16_t)(size * UI_TEXT_SIZE_STEPS + 0.5f);
+}
+
 // decode a ttf from memory
 UiFont* ui_font_load_memory(const uint8_t* data, size_t len);
 

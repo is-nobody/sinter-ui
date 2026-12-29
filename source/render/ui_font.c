@@ -60,7 +60,8 @@ static uint32_t decode_cp(const char* s, int n, int* adv) {
 // one cached rasterized glyph at a fixed pixel size
 typedef struct {
     int      gid;                 // glyph id in the font
-    uint16_t size_q;              // size in half-pixels (size * 2)
+    uint16_t size_q;              // size in quantized steps (see UI_TEXT_SIZE_STEPS)
+    uint8_t  phase;               // horizontal subpixel phase, 0 .. UI_TEXT_SUBPIXEL_STEPS-1
     int      w, h, off_x, off_y;  // bitmap size and offsets from pen
     float    advance;             // horizontal advance in pixels
     uint8_t* cov;                 // coverage bitmap, one byte per pixel
@@ -200,7 +201,7 @@ void ui_font_free(UiFont* f) {
 int ui_font_has(UiFont* f) { return f != NULL; }
 
 // forward: defined with the glyph cache further down
-static inline uint32_t glyph_slot(uint16_t gid, uint16_t size_q);
+static inline uint32_t glyph_slot(uint16_t gid, uint16_t size_q, uint8_t phase);
 
 // advances the font's frame counter
 void ui_font_tick(UiFont* f) {
@@ -227,7 +228,7 @@ void ui_font_tick(UiFont* f) {
     for (int i = 0; i < GLYPH_HASH_SIZE; i++)            // rebuild the id -> index hash
         f->glyph_hash[i] = -1;
     for (int i = 0; i < f->cache_count; i++) {
-        uint32_t s = glyph_slot(f->cache[i].gid, f->cache[i].size_q);
+        uint32_t s = glyph_slot(f->cache[i].gid, f->cache[i].size_q, f->cache[i].phase);
         while (f->glyph_hash[s] >= 0) s = (s + 1) & GLYPH_HASH_MASK;
         f->glyph_hash[s] = i;
     }
@@ -298,7 +299,7 @@ static float* advance_table(UiFont* f, uint16_t size_q) {
     if (f->adv_table_count >= (int)(sizeof(f->adv_tables)/sizeof(f->adv_tables[0])))
         return NULL;
 
-    float size  = size_q / 2.0f;                         // undo the half-pixel quantization
+    float size  = size_q / UI_TEXT_SIZE_STEPS;           // undo the size quantization
     float scale = size / (float)f->upem;                 // font units -> pixels
     float* values = (float*)malloc(sizeof(float) * (size_t)f->num_glyphs);
     if (!values) return NULL;
@@ -315,14 +316,14 @@ static float* advance_table(UiFont* f, uint16_t size_q) {
 static inline float advance_cached(UiFont* f, uint16_t gid, uint16_t size_q) {
     float* tbl = advance_table(f, size_q);
     if (tbl && gid < f->num_glyphs) return tbl[gid];
-    // fallback: same math as advance_raw scaled by the half-pixel size
-    return advance_raw(f, gid) * (size_q / 2.0f) / (float)f->upem;
+    // fallback: same math as advance_raw scaled by the quantized size
+    return advance_raw(f, gid) * (size_q / UI_TEXT_SIZE_STEPS) / (float)f->upem;
 }
 
 // measures the advance width of a utf-8 string at the given pixel size
 float ui_text_measure(UiFont* f, const char* s, int n, float size) {
     if (!f || !s) return 0;                              // nothing to measure
-    uint16_t size_q = (uint16_t)(size * 2 + 0.5f);       // same quantization as the glyph cache
+    uint16_t size_q = ui_text_size_q(size);                // same quantization as the glyph cache
     float* adv_tbl = advance_table(f, size_q);           // build once, reuse forever
     float fallback_scale = size / (float)f->upem;        // used only if the table is unavailable
 
@@ -741,22 +742,56 @@ static bool decode_glyph(UiFont* f, uint16_t gid, Poly** polys_out, int* npolys_
     return true;
 }
 
-// maps a (gid, size_q) pair to a starting slot in the glyph hash
-static inline uint32_t glyph_slot(uint16_t gid, uint16_t size_q) {
+// reads the yMax of a glyph from its header, in font units
+static int16_t glyph_ymax_units(UiFont* f, uint16_t gid) {
+    if (gid >= f->num_glyphs) return 0;
+    uint32_t g1;
+    if (f->loca_fmt == 0) {
+        uint32_t b = f->loca_off + gid*2;
+        if (b + 4 > f->size) return 0;
+        g1 = (uint32_t)r16(f->data + b) * 2;
+    } else {
+        uint32_t b = f->loca_off + (uint32_t)gid*4;
+        if (b + 8 > f->size) return 0;
+        g1 = r32(f->data + b);
+    }
+    uint32_t h = f->glyf_off + g1 + 8;                   // yMax field of the glyph header
+    if (h + 2 > f->size) return 0;
+    return ri16(f->data + h);
+}
+
+// light hinting: the vertical scale that puts the x-height on a whole pixel
+// row. horizontal edges at the x-height then render crisp instead of straddling
+// two rows. vertical only, so letter widths and spacing are untouched.
+static float x_height_scale(UiFont* f, float size) {
+    int16_t ym = glyph_ymax_units(f, glyph_index_cached(f, 'x'));
+    if (ym <= 0 || f->upem == 0) return 1.0f;
+    float xh = ym * size / (float)f->upem;               // x-height in pixels
+    if (xh < 4.0f) return 1.0f;                          // too small to snap usefully
+    float target = floorf(xh + 0.5f);
+    float sy = target / xh;
+    if (sy < 0.9f || sy > 1.1f) return 1.0f;             // guard against odd font metrics
+    return sy;
+}
+
+// maps a (gid, size_q, phase) triple to a starting slot in the glyph hash
+static inline uint32_t glyph_slot(uint16_t gid, uint16_t size_q, uint8_t phase) {
     uint32_t h = (uint32_t)gid * 2654435761u;            // knuth multiplicative mix
     h ^= (uint32_t)size_q * 40503u;                      // fold the size in
+    h ^= (uint32_t)phase * 2246822519u;                  // and the subpixel phase
     return h & GLYPH_HASH_MASK;                          // clamp to the table
 }
 
 // fetches a cached glyph bitmap, rasterizing and inserting on first miss
-static CacheEntry* glyph_get(UiFont* f, uint16_t gid, uint16_t size_q) {
-    uint32_t slot = glyph_slot(gid, size_q);             // starting slot
+static CacheEntry* glyph_get(UiFont* f, uint16_t gid, uint16_t size_q, uint8_t phase) {
+    uint32_t slot = glyph_slot(gid, size_q, phase);      // starting slot
     uint32_t insert_at = GLYPH_HASH_MASK + 1;            // first empty slot seen, if any
     for (uint32_t probe = 0; probe < GLYPH_HASH_SIZE; probe++) {
         uint32_t s = (slot + probe) & GLYPH_HASH_MASK;   // linear probing
         int idx = f->glyph_hash[s];
         if (idx < 0) { insert_at = s; break; }           // empty: glyph not present
-        if (f->cache[idx].gid == gid && f->cache[idx].size_q == size_q) {
+        if (f->cache[idx].gid == gid && f->cache[idx].size_q == size_q &&
+            f->cache[idx].phase == phase) {
             f->cache[idx].last_use = f->frame;           // stamp the hit for the age sweep
             return &f->cache[idx];                       // hit
         }
@@ -769,9 +804,9 @@ static CacheEntry* glyph_get(UiFont* f, uint16_t gid, uint16_t size_q) {
     }
     CacheEntry* e = &f->cache[f->cache_count];           // take the next slot
     memset(e, 0, sizeof(*e));
-    e->gid = gid; e->size_q = size_q;
+    e->gid = gid; e->size_q = size_q; e->phase = phase;
     e->last_use = f->frame;                              // fresh entry is live this frame
-    float size = size_q / 2.0f;                          // undo the half-pixel quantization
+    float size = size_q / UI_TEXT_SIZE_STEPS;           // undo the size quantization
     float scale = size / (float)f->upem;                 // font units to pixels
     e->advance = advance_cached(f, gid, size_q);         // o(1) from the per-size advance table
 
@@ -783,8 +818,21 @@ static CacheEntry* glyph_get(UiFont* f, uint16_t gid, uint16_t size_q) {
         return e;
     }
 
-    float fxmin = xmin * scale, fymin = ymin * scale;    // scaled bounds
-    float fxmax = xmax * scale, fymax = ymax * scale;
+    // light hinting: snap the x-height to the pixel grid (vertical only)
+    float sy = x_height_scale(f, size);
+    if (sy != 1.0f) {
+        for (int i = 0; i < npolys; i++)
+            for (int k = 0; k < polys[i].n; k++) polys[i].pts[k].y *= sy;
+    }
+    // shift the outline by the subpixel phase so the bitmap matches the pen
+    // position it will be drawn at
+    float dx = phase / (float)UI_TEXT_SUBPIXEL_STEPS;
+    if (dx != 0.0f) {
+        for (int i = 0; i < npolys; i++)
+            for (int k = 0; k < polys[i].n; k++) polys[i].pts[k].x += dx;
+    }
+    float fxmin = xmin * scale + dx, fymin = ymin * scale * sy;  // scaled bounds
+    float fxmax = xmax * scale + dx, fymax = ymax * scale * sy;
     int ox = (int)floorf(fxmin) - 1;                     // one pixel of padding on each side
     int oy = (int)floorf(fymin) - 1;
     int W = (int)ceilf(fxmax) - ox + 1;                  // bitmap width
@@ -822,8 +870,8 @@ static CacheEntry* glyph_get(UiFont* f, uint16_t gid, uint16_t size_q) {
 }
 
 // exported wrapper used by ui_text.c for glyph rasterization
-CacheEntry* ui_font_glyph_get(UiFont* f, uint16_t gid, uint16_t size_q) {
-    return glyph_get(f, gid, size_q);
+CacheEntry* ui_font_glyph_get(UiFont* f, uint16_t gid, uint16_t size_q, uint8_t phase) {
+    return glyph_get(f, gid, size_q, phase);
 }
 
 // exported wrapper used by ui_text.c to map a codepoint to a glyph id
