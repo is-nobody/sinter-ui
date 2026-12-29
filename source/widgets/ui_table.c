@@ -18,18 +18,18 @@ void table_natural_widths(UiContext* ctx, Widget* w, float* out) {
             out[c] = col->width;
             continue;
         }
-        float natural = UI_TABLE_CELL_PAD * 2;                  // minimum: padding on both sides
+        float natural = UI_ZPX(UI_TABLE_CELL_PAD) * 2;                  // minimum: padding on both sides
         if (w->table_header && col->label.ptr && col->label.len > 0) {   // header label width
-            float lw = ui_text_measure_cached(ctx, col->label.ptr, col->label.len, UI_FS_BODY);
-            if (lw + UI_TABLE_CELL_PAD * 2 > natural)
-                natural = lw + UI_TABLE_CELL_PAD * 2;           // widest so far is the header
+            float lw = ui_text_measure_cached(ctx, col->label.ptr, col->label.len, UI_ZFS(UI_FS_BODY));
+            if (lw + UI_ZPX(UI_TABLE_CELL_PAD) * 2 > natural)
+                natural = lw + UI_ZPX(UI_TABLE_CELL_PAD) * 2;           // widest so far is the header
         }
         for (int r = 0; r < nr; r++) {                          // widest cell in this column
             Str cell = w->table_cells[(size_t)r * (size_t)nc + (size_t)c];
             if (cell.ptr && cell.len > 0) {
-                float cw = ui_text_measure_cached(ctx, cell.ptr, cell.len, UI_FS_BODY);
-                if (cw + UI_TABLE_CELL_PAD * 2 > natural)
-                    natural = cw + UI_TABLE_CELL_PAD * 2;
+                float cw = ui_text_measure_cached(ctx, cell.ptr, cell.len, UI_ZFS(UI_FS_BODY));
+                if (cw + UI_ZPX(UI_TABLE_CELL_PAD) * 2 > natural)
+                    natural = cw + UI_ZPX(UI_TABLE_CELL_PAD) * 2;
             }
         }
         out[c] = natural;                                       // publish the natural width

@@ -31,10 +31,10 @@ static void ta_draw_highlighted(UiContext* ctx, WidgetState* s, const char* buf,
 #include <stdio.h>
 
 // returns the font size used for a text-bearing widget kind
-static float text_fs(WidgetKind k) { return k == WK_HEADING ? UI_FS_H1 : UI_FS_BODY; }
+static float text_fs(WidgetKind k) { return k == WK_HEADING ? UI_ZFS(UI_FS_H1) : UI_ZFS(UI_FS_BODY); }
 
 // returns the line height used for a text-bearing widget kind
-static float text_lh(WidgetKind k) { return k == WK_HEADING ? UI_LINE_H + 8 : UI_LINE_H; }
+static float text_lh(WidgetKind k) { return k == WK_HEADING ? UI_ZPX(UI_LINE_H) + UI_ZPX(8) : UI_ZPX(UI_LINE_H); }
 
 // draws wrapped multi-line text using the line breakdown cached by wrap_measure during layout
 static void draw_wrapped(UiContext* ctx, Widget* w, int x, int y, int width, uint32_t color) {
@@ -61,15 +61,15 @@ static void draw_button(UiContext* ctx, Widget* w, int x, int y, int ww, int hh,
     if (w->disabled) bg = UI_C_DIS_BG;        // greyed when disabled
     else if (w->pressed) bg = UI_C_ACCENT_A;  // brighter while pressed
     else if (w->hovered) bg = UI_C_ACCENT_H;  // slightly brighter on hover
-    ui_painter_fill_round(x, y, ww, hh, UI_RADIUS, bg);
-    ui_painter_stroke_round(x, y, ww, hh, UI_RADIUS, UI_C_BORDER_S);
+    ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), bg);
+    ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER_S);
     uint32_t tc = w->disabled ? UI_C_DIS_FG : UI_C_ACCENT_T;
-    float fs = UI_FS_BODY * scale;
+    float fs = UI_ZFS(UI_FS_BODY) * scale;
     float tw = 0;
     int icon_sz = 0;
     if (w->icon_id >= 0) {                    // optional leading glyph
         icon_sz = (int)(w->icon_size > 0 ? w->icon_size
-                                       : UI_ICON_DEFAULT_SIZE);
+                                       : UI_ZPX(UI_ICON_DEFAULT_SIZE));
         if (icon_sz > hh - 6) icon_sz = hh - 6;
         if (icon_sz < 8)      icon_sz = 8;
         icon_sz = (int)lroundf(icon_sz * scale);
@@ -104,7 +104,7 @@ static void draw_button_scaled(UiContext* ctx, Widget* w, int x, int y, int ww, 
             ui_painter_fill_rect(0, 0, ww, hh, UI_C_BG);
             draw_button(ctx, w, 0, 0, ww, hh, 1.0f);
             ui_painter_target_end();
-            ui_layer_draw(img, 0, x, y, ww, hh, UI_RADIUS,
+            ui_layer_draw(img, 0, x, y, ww, hh, UI_ZPX(UI_RADIUS),
                           x + ww * 0.5f, y + hh * 0.5f, s, 0.0f, 1.0f);
             free(img);
             return;
@@ -117,9 +117,9 @@ static void draw_button_scaled(UiContext* ctx, Widget* w, int x, int y, int ww, 
 
 // paints the checkbox box, with its checkmark when checked, at (bx, by)
 static void draw_checkbox_box(Widget* w, int bx, int by, uint32_t fill) {
-    int sz = UI_CB_SIZE;
-    ui_painter_fill_round(bx, by, sz, sz, UI_RADIUS_SM, fill);
-    ui_painter_stroke_round(bx, by, sz, sz, UI_RADIUS_SM,
+    int sz = UI_ZPX(UI_CB_SIZE);
+    ui_painter_fill_round(bx, by, sz, sz, UI_ZPX(UI_RADIUS_SM), fill);
+    ui_painter_stroke_round(bx, by, sz, sz, UI_ZPX(UI_RADIUS_SM),
                             w->checked ? UI_C_BORDER_S : UI_C_BORDER);
     // blit a precomputed 12x8 coverage blob
     if (w->checked) blit_checkmark_shared(bx + 2, by + 4, UI_C_ACCENT_T);
@@ -137,14 +137,14 @@ static void draw_checkbox_scaled(UiContext* ctx, Widget* w, int bx, int by) {
     }
 
     float s = 1.0f + t->v * (t->v > 0 ? UI_CB_HOVER_SCALE : UI_CB_PRESS_SCALE);
-    uint32_t img[UI_CB_SIZE * UI_CB_SIZE];
-    ui_painter_target_begin(img, UI_CB_SIZE, UI_CB_SIZE);
+    uint32_t img[UI_ZPX(UI_CB_SIZE) * UI_ZPX(UI_CB_SIZE)];
+    ui_painter_target_begin(img, UI_ZPX(UI_CB_SIZE), UI_ZPX(UI_CB_SIZE));
     // corners take the box colour, so no fringe shows on any parent background
-    ui_painter_fill_rect(0, 0, UI_CB_SIZE, UI_CB_SIZE, fill);
+    ui_painter_fill_rect(0, 0, UI_ZPX(UI_CB_SIZE), UI_ZPX(UI_CB_SIZE), fill);
     draw_checkbox_box(w, 0, 0, fill);
     ui_painter_target_end();
-    ui_layer_draw(img, 0, bx, by, UI_CB_SIZE, UI_CB_SIZE, UI_RADIUS_SM,
-                  bx + UI_CB_SIZE * 0.5f, by + UI_CB_SIZE * 0.5f, s, 0.0f, 1.0f);
+    ui_layer_draw(img, 0, bx, by, UI_ZPX(UI_CB_SIZE), UI_ZPX(UI_CB_SIZE), UI_ZPX(UI_RADIUS_SM),
+                  bx + UI_ZPX(UI_CB_SIZE) * 0.5f, by + UI_ZPX(UI_CB_SIZE) * 0.5f, s, 0.0f, 1.0f);
 }
 
 // recursively draws a widget and all of its visible children
@@ -154,8 +154,8 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
     // fast reject
     if (d) {
         // widened by the button growth so a scaled button is never culled
-        if (w->bbox_x1 + UI_BTN_GROW_X <= d->x || w->bbox_x0 - UI_BTN_GROW_X >= d->x + d->w ||
-            w->bbox_y1 + UI_BTN_GROW_Y <= d->y || w->bbox_y0 - UI_BTN_GROW_Y >= d->y + d->h)
+        if (w->bbox_x1 + UI_ZPX(UI_BTN_GROW_X) <= d->x || w->bbox_x0 - UI_ZPX(UI_BTN_GROW_X) >= d->x + d->w ||
+            w->bbox_y1 + UI_ZPX(UI_BTN_GROW_Y) <= d->y || w->bbox_y0 - UI_ZPX(UI_BTN_GROW_Y) >= d->y + d->h)
             return;
     }
 
@@ -168,10 +168,10 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
     if (d) {
         int wx1 = x + ww;
         int wy1 = y + hh;
-        int gx = w->kind == WK_BUTTON ? UI_BTN_GROW_X
-               : w->kind == WK_CHECKBOX ? UI_CB_GROW : 0;
-        int gy = w->kind == WK_BUTTON ? UI_BTN_GROW_Y
-               : w->kind == WK_CHECKBOX ? UI_CB_GROW : 0;
+        int gx = w->kind == WK_BUTTON ? UI_ZPX(UI_BTN_GROW_X)
+               : w->kind == WK_CHECKBOX ? UI_ZPX(UI_CB_GROW) : 0;
+        int gy = w->kind == WK_BUTTON ? UI_ZPX(UI_BTN_GROW_Y)
+               : w->kind == WK_CHECKBOX ? UI_ZPX(UI_CB_GROW) : 0;
         if (wx1 + gx <= d->x || x - gx >= d->x + d->w ||
             wy1 + gy <= d->y || y - gy >= d->y + d->h) {
             draw_self = false;
@@ -187,12 +187,12 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
     if ((w->kind == WK_VSCROLL || w->kind == WK_HSCROLL) && ww > 0 && hh > 0) {
         if (w->kind == WK_VSCROLL) {
             int has_sb = w->content_h > (float)hh;
-            int content_w = has_sb ? ww - UI_SCROLL_W : ww;   // scrollbar steals width
+            int content_w = has_sb ? ww - UI_ZPX(UI_SCROLL_W) : ww;   // scrollbar steals width
             if (content_w < 1) content_w = 1;
             ui_painter_push_clip(x, y, content_w, hh);
         } else {
             int has_sb = w->content_h > (float)ww;
-            int content_h = has_sb ? hh - UI_SCROLL_W : hh;  // scrollbar steals height
+            int content_h = has_sb ? hh - UI_ZPX(UI_SCROLL_W) : hh;  // scrollbar steals height
             if (content_h < 1) content_h = 1;
             ui_painter_push_clip(x, y, ww, content_h);
         }
@@ -201,7 +201,7 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
 
     if (draw_self && ww > 0 && hh > 0) {
         if (w->focused && (w->kind == WK_INPUT || w->kind == WK_DROPDOWN)) {
-            ui_painter_stroke_round(x-2, y-2, ww+4, hh+4, UI_RADIUS+2, UI_C_FOCUS);
+            ui_painter_stroke_round(x-2, y-2, ww+4, hh+4, UI_ZPX(UI_RADIUS)+2, UI_C_FOCUS);
         }
 
         switch (w->kind) {
@@ -218,22 +218,22 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 break;
             }
             case WK_CHECKBOX: {
-                int sz = UI_CB_SIZE;                        // box side length
+                int sz = UI_ZPX(UI_CB_SIZE);                        // box side length
                 int bx = x, by = y + (hh - sz)/2;           // vertically centered box
 
                 draw_checkbox_scaled(ctx, w, bx, by);
 
-                float fs = UI_FS_BODY;
+                float fs = UI_ZFS(UI_FS_BODY);
                 // center the label on the widget instead of pinning it to the bottom
                 float base = y + (hh + fs * 0.7f) * 0.5f;
-                ui_draw_text_at(ctx, (float)(bx + sz + 8), base,
+                ui_draw_text_at(ctx, (float)(bx + sz + UI_ZPX(8)), base,
                              w->text.ptr, w->text.len, fs, UI_C_FG);  // label to the right of the box
                 break;
             }
             case WK_INPUT: {
-                ui_painter_fill_round(x, y, ww, hh, UI_RADIUS, UI_C_INPUT_BG);  // input background
-                ui_painter_stroke_round(x, y, ww, hh, UI_RADIUS, UI_C_BORDER);  // outline
-                float fs = UI_FS_BODY;
+                ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_INPUT_BG);  // input background
+                ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER);  // outline
+                float fs = UI_ZFS(UI_FS_BODY);
                 float base = y + (hh + fs * 0.7f) * 0.5f;   // vertically centered text baseline
 
                 WidgetState* s = ui_state_get(ctx, w->id);
@@ -249,23 +249,23 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 if (w->focused && anc_off != cur_off) {
                     int a = anc_off < cur_off ? anc_off : cur_off;
                     int b = anc_off < cur_off ? cur_off : anc_off;
-                    float x0 = x + 8.0f;
-                    float x1 = x + 8.0f;
+                    float x0 = x + UI_ZPX(8);
+                    float x1 = x + UI_ZPX(8);
                     if (ctx->font) {
                         x0 += ui_text_measure_cached(ctx, w->input_value.ptr, a, fs);
                         x1 += ui_text_measure_cached(ctx, w->input_value.ptr, b, fs);
                     }
-                    ui_painter_fill_rect((int)x0, y + 5, (int)(x1 - x0), hh - 10, UI_C_SEL_BG);
+                    ui_painter_fill_rect((int)x0, y + UI_ZPX(5), (int)(x1 - x0), hh - UI_ZPX(10), UI_C_SEL_BG);
                 }
 
-                ui_draw_text_at(ctx, (float)(x + 8), base, w->input_value.ptr,
+                ui_draw_text_at(ctx, (float)(x + UI_ZPX(8)), base, w->input_value.ptr,
                              w->input_value.len, fs, UI_C_FG);
 
                 if (w->focused) {                           // draw the caret when focused
                     if (s->blink_phase < 0.5) {             // visible half of the blink cycle
-                        float cx = x + 8;
+                        float cx = x + UI_ZPX(8);
                         if (ctx->font) cx += ui_text_measure_cached(ctx, w->input_value.ptr, cur_off, fs);
-                        ui_painter_fill_rect((int)cx, y + 6, 1, hh - 12, UI_C_FG);
+                        ui_painter_fill_rect((int)cx, y + UI_ZPX(6), 1, hh - UI_ZPX(12), UI_C_FG);
                     }
                 }
                 break;
@@ -278,7 +278,7 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 int cx = x;
 
                 // overall container
-                ui_painter_fill_round(x, y, ww, hh, UI_RADIUS, UI_C_PANEL_ALT);
+                ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_PANEL_ALT);
 
                 // fill the middle input area
                 ui_painter_fill_rect(x + bw, y + 1, fw, hh - 2, UI_C_INPUT_BG);
@@ -288,7 +288,7 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 ui_painter_fill_rect(x + ww - bw - 1, y + 1, 1, hh - 2, UI_C_BORDER);
 
                 // draw the single outer outline
-                ui_painter_stroke_round(x, y, ww, hh, UI_RADIUS, UI_C_BORDER);
+                ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER);
 
                 // [-] button graphic
                 ui_painter_fill_rect(x + 7, y + hh / 2, 10, 1, UI_C_FG_DIM); // minus line
@@ -296,11 +296,11 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 // [+] button graphic
                 int rx = x + ww - bw;
                 ui_painter_fill_rect(rx + 7, y + hh / 2, 10, 1, UI_C_FG_DIM); // plus horizontal
-                ui_painter_fill_rect(rx + 12, y + hh / 2 - 5, 1, 10, UI_C_FG_DIM); // plus vertical
+                ui_painter_fill_rect(rx + UI_ZPX(12), y + hh / 2 - UI_ZPX(5), 1, UI_ZPX(10), UI_C_FG_DIM); // plus vertical
 
                 // input field text
                 cx += bw;
-                float fs = UI_FS_BODY;
+                float fs = UI_ZFS(UI_FS_BODY);
                 float base = y + (hh + fs * 0.7f) * 0.5f;
 
                 WidgetState* s = ui_state_get(ctx, w->id);
@@ -313,27 +313,27 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 if (w->focused && anc_off != cur_off) {
                     int a = anc_off < cur_off ? anc_off : cur_off;
                     int b = anc_off < cur_off ? cur_off : anc_off;
-                    float x0 = cx + 8.0f;
-                    float x1 = cx + 8.0f;
+                    float x0 = cx + UI_ZPX(8);
+                    float x1 = cx + UI_ZPX(8);
                     if (ctx->font) {
                         x0 += ui_text_measure_cached(ctx, w->input_value.ptr, a, fs);
                         x1 += ui_text_measure_cached(ctx, w->input_value.ptr, b, fs);
                     }
-                    ui_painter_fill_rect((int)x0, y + 5, (int)(x1 - x0), hh - 10, UI_C_SEL_BG);
+                    ui_painter_fill_rect((int)x0, y + UI_ZPX(5), (int)(x1 - x0), hh - UI_ZPX(10), UI_C_SEL_BG);
                 }
 
-                ui_draw_text_at(ctx, (float)(cx + 8), base, w->input_value.ptr, w->input_value.len, fs, UI_C_FG);
+                ui_draw_text_at(ctx, (float)(cx + UI_ZPX(8)), base, w->input_value.ptr, w->input_value.len, fs, UI_C_FG);
 
                 if (w->focused && s->blink_phase < 0.5) {
-                    float tx = cx + 8;
+                    float tx = cx + UI_ZPX(8);
                     if (ctx->font) tx += ui_text_measure_cached(ctx, w->input_value.ptr, cur_off, fs);
-                    ui_painter_fill_rect((int)tx, y + 6, 1, hh - 12, UI_C_FG);
+                    ui_painter_fill_rect((int)tx, y + UI_ZPX(6), 1, hh - UI_ZPX(12), UI_C_FG);
                 }
                 break;
             }
             case WK_TEXT_AREA: {
-                float fs = UI_FS_BODY;
-                int   lh = UI_LINE_H;
+                float fs = UI_ZFS(UI_FS_BODY);
+                int   lh = UI_ZPX(UI_LINE_H);
                 int pad_x = 8;
                 int pad_y = 6;
                 if (w->bare) {
@@ -357,13 +357,13 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 int gutter_w = ta_gutter_width(ctx, w, pad_x); // uses pad_x now
                 int content_h = line_count * lh;
                 bool has_sb   = content_h > inner_h;
-                int  sb_w     = has_sb ? UI_SCROLL_W : 0;
+                int  sb_w     = has_sb ? UI_ZPX(UI_SCROLL_W) : 0;
 
                 if (!w->bare) {
-                    ui_painter_fill_round(x, y, ww, hh, UI_RADIUS, UI_C_INPUT_BG);
-                    ui_painter_stroke_round(x, y, ww, hh, UI_RADIUS, UI_C_BORDER);
+                    ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_INPUT_BG);
+                    ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER);
                     if (w->focused)
-                        ui_painter_stroke_round(x-2, y-2, ww+4, hh+4, UI_RADIUS+2, UI_C_FOCUS);
+                        ui_painter_stroke_round(x-2, y-2, ww+4, hh+4, UI_ZPX(UI_RADIUS)+2, UI_C_FOCUS);
                 } else {
                     ui_painter_fill_rect(x, y, ww, hh, UI_C_BG);
                 }
@@ -409,14 +409,14 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                         int ly = y + pad_y + li * lh - scroll_i;
                         char num_buf[32];
                         int nlen = snprintf(num_buf, sizeof(num_buf), "%d", li + 1);
-                        float nw = ui_text_measure_cached(ctx, num_buf, nlen, UI_FS_SMALL);
+                        float nw = ui_text_measure_cached(ctx, num_buf, nlen, UI_ZFS(UI_FS_SMALL));
                         float num_x = x + gutter_w - nw; // right-aligned within the gutter
-                        float num_base = ly + (lh + UI_FS_SMALL * 0.7f) * 0.5f;
+                        float num_base = ly + (lh + UI_ZFS(UI_FS_SMALL) * 0.7f) * 0.5f;
                         
                         uint32_t num_color = (w->focused && li == cursor_line) 
                                            ? UI_C_GUTTER_FG_ACT 
                                            : UI_C_GUTTER_FG;
-                        ui_draw_text_at(ctx, num_x, num_base, num_buf, nlen, UI_FS_SMALL, num_color);
+                        ui_draw_text_at(ctx, num_x, num_base, num_buf, nlen, UI_ZFS(UI_FS_SMALL), num_color);
                     }
                     ui_painter_pop_clip();
                 }
@@ -493,13 +493,13 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 break;
             }
             case WK_DROPDOWN: {
-                ui_painter_fill_round(x, y, ww, hh, UI_RADIUS, UI_C_INPUT_BG);
-                ui_painter_stroke_round(x, y, ww, hh, UI_RADIUS, UI_C_BORDER);
-                float fs = UI_FS_BODY;
+                ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_INPUT_BG);
+                ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER);
+                float fs = UI_ZFS(UI_FS_BODY);
                 float base = y + (hh + fs * 0.7f) * 0.5f;
-                ui_draw_text_at(ctx, (float)(x + 8), base,
+                ui_draw_text_at(ctx, (float)(x + UI_ZPX(8)), base,
                              w->drop_value.ptr, w->drop_value.len, fs, UI_C_FG);
-                int cx = x + ww - 14;
+                int cx = x + ww - UI_ZPX(14);
                 int cy = y + hh / 2 - 2;
                 for (int i = 0; i < 4; i++) {
                     ui_painter_fill_rect(cx + i,     cy + i, 1, 1, UI_C_FG_DIM);
@@ -513,15 +513,15 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 if (nc > 64) nc = 64;                       // stack-array cap
 
                 int nr = w->table_row_count;
-                int row_h = UI_TABLE_ROW_H;
+                int row_h = UI_ZPX(UI_TABLE_ROW_H);
                 int rows_drawn = (w->table_header ? 1 : 0) + nr;
                 int total_h = rows_drawn * row_h;
 
                 float cw[64];                               // resolved per-column widths
                 table_resolve_widths(ctx, w, (float)ww, cw);
 
-                ui_painter_fill_round(x, y, ww, total_h, UI_RADIUS_SM, UI_C_PANEL);   // body
-                ui_painter_stroke_round(x, y, ww, total_h, UI_RADIUS_SM, UI_C_BORDER); // outline
+                ui_painter_fill_round(x, y, ww, total_h, UI_ZPX(UI_RADIUS_SM), UI_C_PANEL);   // body
+                ui_painter_stroke_round(x, y, ww, total_h, UI_ZPX(UI_RADIUS_SM), UI_C_BORDER); // outline
 
                 int cur = 0;                                // running row index
 
@@ -534,13 +534,13 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                         TableColumn* col = &w->table_cols[c];
                         if (col->label.ptr && col->label.len > 0) {
                             float tw = ui_text_measure_cached(ctx, col->label.ptr,
-                                                              col->label.len, UI_FS_BODY);
-                            float tx = cx + UI_TABLE_CELL_PAD;                     // start-aligned
-                            if (col->align == AL_END)         tx = cx + cw[c] - UI_TABLE_CELL_PAD - tw;
+                                                              col->label.len, UI_ZFS(UI_FS_BODY));
+                            float tx = cx + UI_ZPX(UI_TABLE_CELL_PAD);                     // start-aligned
+                            if (col->align == AL_END)         tx = cx + cw[c] - UI_ZPX(UI_TABLE_CELL_PAD) - tw;
                             else if (col->align == AL_CENTER) tx = cx + (cw[c] - tw) * 0.5f;
-                            float base = hy + (row_h + UI_FS_BODY * 0.7f) * 0.5f;  // vertically centered
+                            float base = hy + (row_h + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;  // vertically centered
                             ui_draw_text_at(ctx, tx, base, col->label.ptr, col->label.len,
-                                            UI_FS_BODY, UI_C_FG);
+                                            UI_ZFS(UI_FS_BODY), UI_C_FG);
                         }
                         cx += cw[c];
                         if (c < nc - 1)                     // column separator
@@ -559,13 +559,13 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                         Str cell = w->table_cells[(size_t)r * (size_t)nc + (size_t)c];
                         if (cell.ptr && cell.len > 0) {
                             TableColumn* col = &w->table_cols[c];
-                            float tw = ui_text_measure_cached(ctx, cell.ptr, cell.len, UI_FS_BODY);
-                            float tx = cx + UI_TABLE_CELL_PAD;
-                            if (col->align == AL_END)         tx = cx + cw[c] - UI_TABLE_CELL_PAD - tw;
+                            float tw = ui_text_measure_cached(ctx, cell.ptr, cell.len, UI_ZFS(UI_FS_BODY));
+                            float tx = cx + UI_ZPX(UI_TABLE_CELL_PAD);
+                            if (col->align == AL_END)         tx = cx + cw[c] - UI_ZPX(UI_TABLE_CELL_PAD) - tw;
                             else if (col->align == AL_CENTER) tx = cx + (cw[c] - tw) * 0.5f;
-                            float base = ry + (row_h + UI_FS_BODY * 0.7f) * 0.5f;
+                            float base = ry + (row_h + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;
                             ui_draw_text_at(ctx, tx, base, cell.ptr, cell.len,
-                                            UI_FS_BODY, UI_C_FG);
+                                            UI_ZFS(UI_FS_BODY), UI_C_FG);
                         }
                         cx += cw[c];
                         if (c < nc - 1)                     // column separator
@@ -587,14 +587,14 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
             case WK_STATUS_ITEM: {
                 if (w->hovered)
                     ui_painter_fill_round(x + 2, y + 2, ww - 4, hh - 4, 3, UI_C_STATUSBAR_HOV);
-                float fs = UI_FS_SMALL;
+                float fs = UI_ZFS(UI_FS_SMALL);
                 float tw = ctx->font ? ui_text_measure_cached(ctx, w->text.ptr, w->text.len, fs) : w->text.len * 8.0f;
                 float base = y + (hh + fs * 0.7f) * 0.5f;
                 float tw_adj = tw;
                 float tx = x + (ww - tw_adj) * 0.5f;
                 if (w->icon_id >= 0) {                     // glyph replaces the caption
                     int isz = (int)(w->icon_size > 0 ? w->icon_size
-                                                   : UI_STATUS_ICON_SIZE);
+                                                   : UI_ZPX(UI_STATUS_ICON_SIZE));
                     if (isz > hh - 2) isz = hh - 2;       // only trim if the box truly can't fit
                     if (isz < 8)     isz = 8;
                     int iy = y + (hh - isz) / 2;
@@ -616,7 +616,7 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
             }
             case WK_ICON: {
                 // a standalone glyph: dimmed when disabled, dim grey until hovered
-                float sz = w->icon_size > 0 ? w->icon_size : UI_ICON_DEFAULT_SIZE;
+                float sz = w->icon_size > 0 ? w->icon_size : UI_ZPX(UI_ICON_DEFAULT_SIZE);
                 if (sz > ww) sz = (float)ww;
                 if (sz > hh) sz = (float)hh;
                 int isz = (int)(sz + 0.5f);
@@ -636,20 +636,20 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                 break;
             case WK_PANEL: {
                 // rounded body: all four corners, same radius as WK_BUTTON
-                ui_painter_fill_round(x, y, ww, hh, UI_RADIUS, UI_C_DOCK_BG);
+                ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_DOCK_BG);
 
                 if (w->text.len > 0) {
                     // header background (highlight on hover)
                     int local_y = ctx->input.y - y;
-                    bool header_hover = w->hovered && (local_y >= 0 && local_y < UI_DOCK_HEADER_H);
+                    bool header_hover = w->hovered && (local_y >= 0 && local_y < UI_ZPX(UI_DOCK_HEADER_H));
                     uint32_t hbg = header_hover ? UI_C_DOCK_HOV : UI_C_DOCK_HEADER;
 
                     // round only the top two corners of the header
-                    ui_painter_push_clip(x, y, ww, UI_DOCK_HEADER_H);
-                    ui_painter_fill_round(x, y, ww, UI_DOCK_HEADER_H + UI_RADIUS, UI_RADIUS, hbg);
+                    ui_painter_push_clip(x, y, ww, UI_ZPX(UI_DOCK_HEADER_H));
+                    ui_painter_fill_round(x, y, ww, UI_ZPX(UI_DOCK_HEADER_H) + UI_ZPX(UI_RADIUS), UI_ZPX(UI_RADIUS), hbg);
                     ui_painter_pop_clip();
 
-                    ui_painter_fill_rect(x, y + UI_DOCK_HEADER_H - 1, ww, 1, UI_C_BORDER);
+                    ui_painter_fill_rect(x, y + UI_ZPX(UI_DOCK_HEADER_H) - 1, ww, 1, UI_C_BORDER);
 
                     // title text (small caps style)
                     char upper_buf[128];
@@ -661,18 +661,18 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
                     }
                     upper_buf[upper_len] = 0;
 
-                    float base = y + (UI_DOCK_HEADER_H + UI_FS_SMALL * 0.7f) * 0.5f;
-                    ui_draw_text_at(ctx, (float)x + 12, base, upper_buf, upper_len, UI_FS_SMALL, UI_C_FG);
+                    float base = y + (UI_ZPX(UI_DOCK_HEADER_H) + UI_ZFS(UI_FS_SMALL) * 0.7f) * 0.5f;
+                    ui_draw_text_at(ctx, (float)x + UI_ZPX(12), base, upper_buf, upper_len, UI_ZFS(UI_FS_SMALL), UI_C_FG);
 
                     // close button (X)
-                    int cx = x + ww - 18;
-                    int cy = y + UI_DOCK_HEADER_H / 2 - 4;
+                    int cx = x + ww - UI_ZPX(18);
+                    int cy = y + UI_ZPX(UI_DOCK_HEADER_H) / 2 - 4;
                     uint32_t col = header_hover ? UI_C_FG : UI_C_FG_DIM;
                     blit_close_x_shared(cx, cy, col);
                 }
 
                 // border drawn last so it sits on top of both the header arc and the body arc
-                ui_painter_stroke_round(x, y, ww, hh, UI_RADIUS, UI_C_BORDER);
+                ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER);
                 break;
             }
             case WK_SPACER:
@@ -698,28 +698,28 @@ static void draw_widget(UiContext* ctx, Widget* w, const DamageRect* d) {
 
     if (draw_self && w->kind == WK_VSCROLL) {
         if (w->content_h > (float)hh) {                     // scrollbar drawn last, above children
-            int sb_x = x + ww - UI_SCROLL_W;
-            ui_painter_fill_rect(sb_x, y, UI_SCROLL_W, hh, UI_C_SCROLL_T);   // track
+            int sb_x = x + ww - UI_ZPX(UI_SCROLL_W);
+            ui_painter_fill_rect(sb_x, y, UI_ZPX(UI_SCROLL_W), hh, UI_C_SCROLL_T);   // track
             double maxs = w->content_h - hh;                // scrollable extent
             double t = maxs > 0 ? w->scroll_y / maxs : 0;
             int th = (int)(hh * (hh / w->content_h));       // thumb height proportional to viewport
             if (th < 24) th = 24;                           // enforce a minimum thumb size
             int ty = y + (int)(t * (hh - th));              // thumb position
-            ui_painter_fill_round(sb_x+2, ty+2, UI_SCROLL_W-4, th-4,
-                                  (UI_SCROLL_W-4)/2, UI_C_SCROLL_H);
+            ui_painter_fill_round(sb_x+2, ty+2, UI_ZPX(UI_SCROLL_W)-4, th-4,
+                                  (UI_ZPX(UI_SCROLL_W)-4)/2, UI_C_SCROLL_H);
         }
     }
     if (draw_self && w->kind == WK_HSCROLL) {
         if (w->content_h > (float)ww) {                     // horizontal scrollbar, above children
-            int sb_y = y + hh - UI_SCROLL_W;
-            ui_painter_fill_rect(x, sb_y, ww, UI_SCROLL_W, UI_C_SCROLL_T);   // track
+            int sb_y = y + hh - UI_ZPX(UI_SCROLL_W);
+            ui_painter_fill_rect(x, sb_y, ww, UI_ZPX(UI_SCROLL_W), UI_C_SCROLL_T);   // track
             double maxs = w->content_h - ww;                // scrollable extent
             double t = maxs > 0 ? w->scroll_y / maxs : 0;
             int tw = (int)(ww * (ww / w->content_h));       // thumb width proportional to viewport
             if (tw < 24) tw = 24;                           // enforce a minimum thumb size
             int tx = x + (int)(t * (ww - tw));              // thumb position
-            ui_painter_fill_round(tx+2, sb_y+2, tw-4, UI_SCROLL_W-4,
-                                  (UI_SCROLL_W-4)/2, UI_C_SCROLL_H);
+            ui_painter_fill_round(tx+2, sb_y+2, tw-4, UI_ZPX(UI_SCROLL_W)-4,
+                                  (UI_ZPX(UI_SCROLL_W)-4)/2, UI_C_SCROLL_H);
         }
     }
 }
@@ -736,28 +736,28 @@ static void draw_dropdown_popups(UiContext* ctx, const DamageRect* d) {
         int ww = (int)floorf(w->w + 0.5f);
         int hh = (int)floorf(w->h + 0.5f);
         int dy = y + hh;
-        int dh = w->drop_option_count * UI_INPUT_H;
+        int dh = w->drop_option_count * UI_ZPX(UI_INPUT_H);
 
         if (d) {
             if (x + ww <= d->x || x >= d->x + d->w ||
                 dy + dh <= d->y || dy >= d->y + d->h) continue;
         }
 
-        ui_painter_fill_round(x, dy, ww, dh, UI_RADIUS_SM, UI_C_PANEL);
-        ui_painter_stroke_round(x, dy, ww, dh, UI_RADIUS_SM, UI_C_BORDER);
+        ui_painter_fill_round(x, dy, ww, dh, UI_ZPX(UI_RADIUS_SM), UI_C_PANEL);
+        ui_painter_stroke_round(x, dy, ww, dh, UI_ZPX(UI_RADIUS_SM), UI_C_BORDER);
 
         for (int j = 0; j < w->drop_option_count; j++) {
-            int oy = dy + j * UI_INPUT_H;
+            int oy = dy + j * UI_ZPX(UI_INPUT_H);
             bool hot = (ctx->input.x >= x && ctx->input.x < x + ww &&
-                        ctx->input.y >= oy && ctx->input.y < oy + UI_INPUT_H);
+                        ctx->input.y >= oy && ctx->input.y < oy + UI_ZPX(UI_INPUT_H));
             // flat full-width highlight, exactly like ui.list
             if (j == w->drop_selected)
-                ui_painter_fill_rect(x + 1, oy, ww - 2, UI_INPUT_H, UI_C_ACCENT);
+                ui_painter_fill_rect(x + 1, oy, ww - 2, UI_ZPX(UI_INPUT_H), UI_C_ACCENT);
             else if (hot)
-                ui_painter_fill_rect(x + 1, oy, ww - 2, UI_INPUT_H, UI_C_PANEL_ALT);
-            float fs = UI_FS_BODY;
-            float base = oy + (UI_INPUT_H + fs * 0.7f) * 0.5f;
-            ui_draw_text_at(ctx, (float)(x + 8), base,
+                ui_painter_fill_rect(x + 1, oy, ww - 2, UI_ZPX(UI_INPUT_H), UI_C_PANEL_ALT);
+            float fs = UI_ZFS(UI_FS_BODY);
+            float base = oy + (UI_ZPX(UI_INPUT_H) + fs * 0.7f) * 0.5f;
+            ui_draw_text_at(ctx, (float)(x + UI_ZPX(8)), base,
                          w->drop_options[j].ptr, w->drop_options[j].len,
                          fs, UI_C_FG);
         }
@@ -779,15 +779,15 @@ static bool tooltip_geometry(UiContext* ctx, Widget** out_w,
         }
     if (!w || w->tooltip.len == 0) return false;              // widget gone or empty
 
-    float fs = UI_FS_SMALL;
+    float fs = UI_ZFS(UI_FS_SMALL);
     float tw = ui_text_measure_cached(ctx, w->tooltip.ptr, w->tooltip.len, fs);
 
-    *bw = (int)tw + UI_TOOLTIP_PAD_X * 2;
-    *bh = (int)fs + UI_TOOLTIP_PAD_Y * 2 + 2;
+    *bw = (int)tw + UI_ZPX(UI_TOOLTIP_PAD_X) * 2;
+    *bh = (int)fs + UI_ZPX(UI_TOOLTIP_PAD_Y) * 2 + 2;
 
     // below-right of the frozen cursor position
-    *bx = ctx->tooltip_x + UI_TOOLTIP_OFFSET_X;
-    *by = ctx->tooltip_y + UI_TOOLTIP_OFFSET_Y;
+    *bx = ctx->tooltip_x + UI_ZPX(UI_TOOLTIP_OFFSET_X);
+    *by = ctx->tooltip_y + UI_ZPX(UI_TOOLTIP_OFFSET_Y);
 
     // clamp to the window
     if (*bx + *bw > ctx->win_w - 4) *bx = ctx->win_w - 4 - *bw;
@@ -882,18 +882,18 @@ void ui_tooltip_tick(UiContext* ctx, double now) {
 
 // paints the tooltip body and label with the top-left at (bx, by)
 static void tooltip_paint(UiContext* ctx, Widget* w, int bx, int by, int bw, int bh) {
-    ui_painter_fill_round(bx, by, bw, bh, UI_TOOLTIP_RADIUS, UI_C_TOOLTIP_BG);
-    ui_painter_stroke_round(bx, by, bw, bh, UI_TOOLTIP_RADIUS, UI_C_TOOLTIP_BORDER);
+    ui_painter_fill_round(bx, by, bw, bh, UI_ZPX(UI_TOOLTIP_RADIUS), UI_C_TOOLTIP_BG);
+    ui_painter_stroke_round(bx, by, bw, bh, UI_ZPX(UI_TOOLTIP_RADIUS), UI_C_TOOLTIP_BORDER);
 
     // clip the text to the box so long strings never spill
-    ui_painter_push_clip(bx + UI_TOOLTIP_PAD_X, by + UI_TOOLTIP_PAD_Y,
-                         bw - 2 * UI_TOOLTIP_PAD_X,
-                         bh - 2 * UI_TOOLTIP_PAD_Y);
+    ui_painter_push_clip(bx + UI_ZPX(UI_TOOLTIP_PAD_X), by + UI_ZPX(UI_TOOLTIP_PAD_Y),
+                         bw - 2 * UI_ZPX(UI_TOOLTIP_PAD_X),
+                         bh - 2 * UI_ZPX(UI_TOOLTIP_PAD_Y));
 
-    float tx   = (float)(bx + UI_TOOLTIP_PAD_X);
-    float base = by + (bh + UI_FS_SMALL * 0.7f) * 0.5f;
+    float tx   = (float)(bx + UI_ZPX(UI_TOOLTIP_PAD_X));
+    float base = by + (bh + UI_ZFS(UI_FS_SMALL) * 0.7f) * 0.5f;
     ui_draw_text_at(ctx, tx, base, w->tooltip.ptr, w->tooltip.len,
-                    UI_FS_SMALL, UI_C_TOOLTIP_FG);
+                    UI_ZFS(UI_FS_SMALL), UI_C_TOOLTIP_FG);
 
     ui_painter_pop_clip();
 }
@@ -927,7 +927,7 @@ void ui_tooltip_render(UiContext* ctx) {
     ui_painter_fill_rect(0, 0, bw, bh, UI_C_TOOLTIP_BG);
     tooltip_paint(ctx, w, 0, 0, bw, bh);
     ui_painter_target_end();
-    ui_layer_draw(img, 0, bx, by, bw, bh, UI_TOOLTIP_RADIUS,
+    ui_layer_draw(img, 0, bx, by, bw, bh, UI_ZPX(UI_TOOLTIP_RADIUS),
                   bx + bw * 0.5f, by + bh * 0.5f, 1.0f, 0.0f, alpha);
     free(img);
 }
@@ -941,7 +941,7 @@ static void render_frame_impl(UiContext* ctx, bool dialog_on_top, int stride) {
     ui_painter_clear(UI_C_BG);                                  // streaming full-surface clear
     ui_render_titlebar(ctx);                                    // sets ctx->title_end_x
 
-    int top = ctx->custom_chrome ? UI_TITLEBAR_H : 0;           // top edge of the widget tree
+    int top = ctx->custom_chrome ? UI_ZPX(UI_TITLEBAR_H) : 0;           // top edge of the widget tree
 
     if (ctx->root) {
         if (top > 0) {                                          // keep the tree out of chrome
@@ -998,7 +998,7 @@ void ui_render_frame_damage(UiContext* ctx, const DamageRect* rects, int n) {
 
     for (int i = 0; i < n; i++) {                               // one pass per damage rect
         const DamageRect* d = &rects[i];                        // current damage rect
-        if (ctx->custom_chrome && d->y < UI_TITLEBAR_H) tb_damaged = true;
+        if (ctx->custom_chrome && d->y < UI_ZPX(UI_TITLEBAR_H)) tb_damaged = true;
         ui_painter_push_clip(d->x, d->y, d->w, d->h);           // restrict writes to this rect
         if (d->x == 0 && d->y == 0 &&
             d->w >= ctx->win_w && d->h >= ctx->win_h) {
@@ -1008,8 +1008,8 @@ void ui_render_frame_damage(UiContext* ctx, const DamageRect* rects, int n) {
         }
         if (ctx->root) {
             if (ctx->custom_chrome) {                           // keep the tree out of the titlebar
-                ui_painter_push_clip(0, UI_TITLEBAR_H,
-                                     ctx->win_w, ctx->win_h - UI_TITLEBAR_H);
+                ui_painter_push_clip(0, UI_ZPX(UI_TITLEBAR_H),
+                                     ctx->win_w, ctx->win_h - UI_ZPX(UI_TITLEBAR_H));
                 draw_widget(ctx, ctx->root, d);
                 draw_dropdown_popups(ctx, d);
                 ui_painter_pop_clip();
@@ -1030,13 +1030,13 @@ void ui_render_frame_damage(UiContext* ctx, const DamageRect* rects, int n) {
 
     if (tb_damaged) {                                           // repaint the titlebar on top
         // chrome first, then the menu bar, then any overlay reaching into the strip
-        ui_painter_push_clip(0, 0, ctx->win_w, UI_TITLEBAR_H);
-        ui_painter_fill_rect(0, 0, ctx->win_w, UI_TITLEBAR_H, UI_C_BG);
+        ui_painter_push_clip(0, 0, ctx->win_w, UI_ZPX(UI_TITLEBAR_H));
+        ui_painter_fill_rect(0, 0, ctx->win_w, UI_ZPX(UI_TITLEBAR_H), UI_C_BG);
         ui_render_titlebar(ctx);
         if (ctx->menubar) ui_menubar_render(ctx);
-        if (menu_on && my < UI_TITLEBAR_H)                // only overlays reaching into it
+        if (menu_on && my < UI_ZPX(UI_TITLEBAR_H))                // only overlays reaching into it
             ui_context_menu_render(ctx);
-        if (tip_on && ty < UI_TITLEBAR_H)
+        if (tip_on && ty < UI_ZPX(UI_TITLEBAR_H))
             ui_tooltip_render(ctx);
         ui_painter_pop_clip();
     }

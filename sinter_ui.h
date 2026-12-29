@@ -132,6 +132,9 @@ sinter_ui_value sinter_ui_save_as(SinterUIContext* ctx, const char* content,
 bool sinter_ui_set_fullscreen(SinterUIContext* ctx, bool enable);
 bool sinter_ui_toggle_fullscreen(SinterUIContext* ctx);
 
+// page zoom in percent: 25 to 250 scales every metric and font size; anything else resets to 100
+void sinter_ui_set_zoom(SinterUIContext* ctx, double percent);
+
 // modal dialog. descr fields: key, title, message (strings)
 void sinter_ui_dialog(SinterUIContext* ctx, sinter_ui_value descr);
 

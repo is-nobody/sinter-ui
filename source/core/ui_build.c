@@ -475,7 +475,7 @@ Widget* ui_build_tree(UiContext* ctx, Value descr, Widget* parent, int idx) {
 
     if (w->kind == WK_TREE) {
         w->tree_indent = (int)ui_table_get_num_key(t, ctx->key_cache[UK_INDENT],
-                                                UI_TREE_INDENT);
+                                                UI_ZPX(UI_TREE_INDENT));
         if (w->tree_indent < 4)  w->tree_indent = 4;
         if (w->tree_indent > 64) w->tree_indent = 64;
 

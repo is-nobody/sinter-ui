@@ -541,6 +541,8 @@ static void notify_saved(SinterUIContext* ui) {
 
 Other window functions are `sinter_ui_set_title`, `sinter_ui_window_size` (a table with `w` and `h`), `sinter_ui_set_fullscreen`, `sinter_ui_toggle_fullscreen` and `sinter_ui_shutdown`.
 
+`sinter_ui_set_zoom(ctx, percent)` sets the page zoom, like browser zoom: every metric and font size scales together and the window relayouts at once. Values from 25 to 250 apply (100 is normal); any other value, including NaN, resets the zoom to 100. The zoom is process-wide and applies to every context.
+
 The pickers take options with `title`, `default` and `filters` (tables with `name` and `pattern`). They block, need an open window, and return a path string or none. `sinter_ui_save_as` also writes the content to the chosen file.
 
 ```c
@@ -577,7 +579,7 @@ Text fields already handle select all, copy, cut, paste, undo, redo and word del
 | Group     | Functions                                                                                                                                                          |
 |-----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Context   | `sinter_ui_context_create`, `sinter_ui_context_destroy`                                                                                                                |
-| Window    | `sinter_ui_open`, `sinter_ui_init`, `sinter_ui_shutdown`, `sinter_ui_set_title`, `sinter_ui_window_size`, `sinter_ui_set_fullscreen`, `sinter_ui_toggle_fullscreen`              |
+| Window    | `sinter_ui_open`, `sinter_ui_init`, `sinter_ui_shutdown`, `sinter_ui_set_title`, `sinter_ui_window_size`, `sinter_ui_set_fullscreen`, `sinter_ui_toggle_fullscreen`, `sinter_ui_set_zoom`  |
 | Nodes     | `sinter_ui_button`, `_label`, `_heading`, `_icon`, `_separator`, `_spacer`, `_checkbox`, `_input`, `_dropdown`, `_column`, `_row`, `_grid` (each with an `_ex` form) |
 | Rendering | `sinter_ui_render`, `sinter_ui_render_one`, `sinter_ui_render_value`, `sinter_ui_clear`                                                                                    |
 | Loop      | `sinter_ui_poll_events`, `sinter_ui_run`, `sinter_ui_next_event`                                                                                                         |

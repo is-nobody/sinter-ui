@@ -169,7 +169,7 @@ int ta_gutter_width(UiContext* ctx, Widget* w, int pad_x) {
     char buf[32];
     for (int i = 0; i < digits; i++) buf[i] = '0';
     buf[digits] = 0;
-    float ww = ui_text_measure_cached(ctx, buf, digits, UI_FS_SMALL);
+    float ww = ui_text_measure_cached(ctx, buf, digits, UI_ZFS(UI_FS_SMALL));
     return (int)(ww + 0.5f) + pad_x;
 }
 
@@ -234,7 +234,7 @@ int input_hit_offset(UiContext* ctx, Widget* w, float local_x) {
     int i = 0;
     while (i < n) {
         int next = ui_utf8_next(s, i, n);
-        float adv = ui_text_measure_cached(ctx, s + i, next - i, UI_FS_BODY);
+        float adv = ui_text_measure_cached(ctx, s + i, next - i, UI_ZFS(UI_FS_BODY));
         float w2 = prev + adv;
         float mid = (prev + w2) * 0.5f;
         if (local_x < mid) return i;
@@ -464,7 +464,7 @@ void push_input_change_ex(UiContext* ctx, Widget* w, bool undo_redo) {
 int text_area_hit_offset(UiContext* ctx, Widget* w, float local_x, float local_y) {
     const char* buf = w->input_value.ptr;
     int len = w->input_value.len;
-    int lh  = UI_LINE_H;
+    int lh  = UI_ZPX(UI_LINE_H);
     double scroll = w->scroll_y;
 
     int target_line = (int)((local_y + scroll) / lh);
@@ -484,7 +484,7 @@ int text_area_hit_offset(UiContext* ctx, Widget* w, float local_x, float local_y
     int j = line_start;
     while (j < line_end) {
         int next = ui_utf8_next(buf, j, line_end);
-        float adv = ui_text_measure_cached(ctx, buf + j, next - j, UI_FS_BODY);
+        float adv = ui_text_measure_cached(ctx, buf + j, next - j, UI_ZFS(UI_FS_BODY));
         float w2  = prev + adv;
         if (local_x < (prev + w2) * 0.5f) return j;
         j = next;
@@ -507,7 +507,7 @@ void text_area_ensure_visible(UiContext* ctx, Widget* w) {
     ta_line_cache_ensure(s, buf, len);
     int cursor_line = ta_line_cache_find(s, cur);
 
-    int lh     = UI_LINE_H;
+    int lh     = UI_ZPX(UI_LINE_H);
     int pad_y  = 6;
     int inner_h = (int)w->h - pad_y * 2;
     if (inner_h < lh) inner_h = lh;
@@ -543,7 +543,7 @@ void text_area_move_vertical(UiContext* ctx, Widget* w, WidgetState* s, int dir,
     int line_idx   = ta_line_cache_find(s, cur);
     int line_start = s->line_starts[line_idx];
     int offset_in_line = cur - line_start;
-    float x_target = ui_text_measure_cached(ctx, buf + line_start, offset_in_line, UI_FS_BODY);
+    float x_target = ui_text_measure_cached(ctx, buf + line_start, offset_in_line, UI_ZFS(UI_FS_BODY));
 
     int target_line;
     if (dir > 0) {
@@ -565,7 +565,7 @@ void text_area_move_vertical(UiContext* ctx, Widget* w, WidgetState* s, int dir,
     int new_cur = target_end;
     while (j < target_end) {
         int next = ui_utf8_next(buf, j, target_end);
-        float adv = ui_text_measure_cached(ctx, buf + j, next - j, UI_FS_BODY);
+        float adv = ui_text_measure_cached(ctx, buf + j, next - j, UI_ZFS(UI_FS_BODY));
         float w2  = prev + adv;
         if (x_target < (prev + w2) * 0.5f) { new_cur = j; break; }
         j = next;

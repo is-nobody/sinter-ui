@@ -306,11 +306,11 @@ void ui_tick(UiContext* ctx, double dt) {
             // the grown body reaches past the layout rect: damage that margin too
             int x  = (int)floorf(w->x + 0.5f), y  = (int)floorf(w->y + 0.5f);
             int ww = (int)floorf(w->w + 0.5f), hh = (int)floorf(w->h + 0.5f);
-            int gx = UI_BTN_GROW_X, gy = UI_BTN_GROW_Y;
+            int gx = UI_ZPX(UI_BTN_GROW_X), gy = UI_ZPX(UI_BTN_GROW_Y);
             if (w->kind == WK_CHECKBOX) {            // only the box moves
-                y += (hh - UI_CB_SIZE) / 2;
-                ww = hh = UI_CB_SIZE;
-                gx = gy = UI_CB_GROW;
+                y += (hh - UI_ZPX(UI_CB_SIZE)) / 2;
+                ww = hh = UI_ZPX(UI_CB_SIZE);
+                gx = gy = UI_ZPX(UI_CB_GROW);
             }
             ui_overlay_damage_add(ctx, x - gx, y - gy, ww + 2 * gx, hh + 2 * gy);
             ctx->redraw_needed = true;
@@ -442,7 +442,7 @@ void ui_tick(UiContext* ctx, double dt) {
                     x  = 0;                                // anywhere on this row
                     ww = ctx->win_w;
                 }
-                ui_overlay_damage_add(ctx, x, y, ww, UI_TABS_H + 4);
+                ui_overlay_damage_add(ctx, x, y, ww, UI_ZPX(UI_TABS_H) + 4);
             }
         }
     }

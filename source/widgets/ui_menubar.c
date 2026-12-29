@@ -196,8 +196,8 @@ int ui_menubar_preferred_width(UiContext* ctx) {
     int total = 0;
     for (int i = 0; i < mb->menu_count; i++) {
         int lw = menu_label_width(ctx, mb->menus[i].label);
-        total += lw + UI_MENU_BAR_ITEM_PAD * 2;
-        if (i > 0) total += UI_MENU_BAR_GAP;
+        total += lw + UI_ZPX(UI_MENU_BAR_ITEM_PAD) * 2;
+        if (i > 0) total += UI_ZPX(UI_MENU_BAR_GAP);
     }
     return total;
 }
@@ -215,22 +215,22 @@ bool ui_menubar_item_rect(UiContext* ctx, int i,
     if (i == MENU_OVERFLOW) {                            // the overflow chip
         if (!mb->overflow_visible) return false;
         *out_x = mb->mx + mb->overflow_x; *out_y = 0;
-        *out_w = mb->overflow_w;          *out_h = UI_TITLEBAR_H;
+        *out_w = mb->overflow_w;          *out_h = UI_ZPX(UI_TITLEBAR_H);
         return true;
     }
     if (i < 0 || i >= mb->first_visible) return false;   // collapsed behind the chip
     *out_x = mb->mx + mb->menu_x[i]; *out_y = 0;
-    *out_w = mb->menu_w[i];          *out_h = UI_TITLEBAR_H;
+    *out_w = mb->menu_w[i];          *out_h = UI_ZPX(UI_TITLEBAR_H);
     return true;
 }
 
 // resolve the per-top x offsets, widths, and overflow state
 static void layout_menubar(UiContext* ctx, UiMenuBar* mb) {
-    int start_x = UI_MENU_BAR_PAD;                              // lead-in from the window edge
+    int start_x = UI_ZPX(UI_MENU_BAR_PAD);                              // lead-in from the window edge
     if (start_x < 0) start_x = 0;
 
     // right edge of the space the bar may occupy, given the title's extent
-    int avail_right = ctx->win_w - UI_MENU_BAR_PAD;
+    int avail_right = ctx->win_w - UI_ZPX(UI_MENU_BAR_PAD);
     if (ctx->title_end_x > 0 && ctx->title_end_x < avail_right)
         avail_right = ctx->title_end_x;
     int avail = avail_right - start_x;
@@ -239,23 +239,23 @@ static void layout_menubar(UiContext* ctx, UiMenuBar* mb) {
     mb->mx = start_x;
     mb->my = 0;                                                 // inside the titlebar
     mb->mw = ctx->win_w - start_x;
-    mb->mh = UI_TITLEBAR_H;
+    mb->mh = UI_ZPX(UI_TITLEBAR_H);
 
     // full width of every top label plus the gaps between them
     int total = 0;
     for (int i = 0; i < mb->menu_count; i++) {
         int lw = menu_label_width(ctx, mb->menus[i].label);
-        total += lw + UI_MENU_BAR_ITEM_PAD * 2;
-        if (i > 0) total += UI_MENU_BAR_GAP;
+        total += lw + UI_ZPX(UI_MENU_BAR_ITEM_PAD) * 2;
+        if (i > 0) total += UI_ZPX(UI_MENU_BAR_GAP);
     }
 
     // will the whole strip fit?
     bool overflow_needed = (mb->menu_count > 1) && (total > avail);
     int ovw = 0;                                                // width of the "..." chip + its lead-in
     if (overflow_needed) {
-        ovw = UI_MENU_BAR_GAP
+        ovw = UI_ZPX(UI_MENU_BAR_GAP)
             + menu_label_width(ctx, "...")
-            + UI_MENU_BAR_ITEM_PAD * 2;
+            + UI_ZPX(UI_MENU_BAR_ITEM_PAD) * 2;
     }
 
     int cx   = start_x;                                         // running x cursor
@@ -265,8 +265,8 @@ static void layout_menubar(UiContext* ctx, UiMenuBar* mb) {
 
     for (int i = 0; i < mb->menu_count; i++) {
         int lw  = menu_label_width(ctx, mb->menus[i].label);
-        int iw  = lw + UI_MENU_BAR_ITEM_PAD * 2;
-        int add = iw + (i > 0 ? UI_MENU_BAR_GAP : 0);
+        int iw  = lw + UI_ZPX(UI_MENU_BAR_ITEM_PAD) * 2;
+        int add = iw + (i > 0 ? UI_ZPX(UI_MENU_BAR_GAP) : 0);
         // reserve room for the chip if any menu would still follow this one
         int reserve = (i + 1 < mb->menu_count) ? ovw : 0;
         if (used + add + reserve > avail) {
@@ -284,9 +284,9 @@ static void layout_menubar(UiContext* ctx, UiMenuBar* mb) {
     mb->overflow_visible = did_overflow && (fit < mb->menu_count);
 
     if (mb->overflow_visible) {                                 // place the "..." chip
-        cx += UI_MENU_BAR_GAP;
+        cx += UI_ZPX(UI_MENU_BAR_GAP);
         mb->overflow_x = cx - start_x;
-        mb->overflow_w = menu_label_width(ctx, "...") + UI_MENU_BAR_ITEM_PAD * 2;
+        mb->overflow_w = menu_label_width(ctx, "...") + UI_ZPX(UI_MENU_BAR_ITEM_PAD) * 2;
     } else {
         mb->overflow_x = 0;
         mb->overflow_w = 0;
@@ -315,15 +315,15 @@ static int measure_dropdown(UiContext* ctx, UiMenuBar* mb, int mi,
     UiMenuItem* items = mb->menus[mi].items;
     int count = mb->menus[mi].item_count;
     int max_w = 0;
-    int h = UI_MENU_DROP_PAD * 2;                               // top and bottom padding
+    int h = UI_ZPX(UI_MENU_DROP_PAD) * 2;                               // top and bottom padding
     for (int i = 0; i < count; i++) {
-        if (items[i].kind == MI_SEPARATOR) { h += UI_MENU_SEP_H; continue; }
+        if (items[i].kind == MI_SEPARATOR) { h += UI_ZPX(UI_MENU_SEP_H); continue; }
         int w = menu_item_row_width(ctx, &items[i]);
         if (w > max_w) max_w = w;
-        h += UI_MENU_ITEM_H;
+        h += UI_ZPX(UI_MENU_ITEM_H);
     }
-    *out_w = max_w + UI_MENU_ITEM_PAD * 2;
-    if (*out_w < UI_MENU_DROP_W_MIN) *out_w = UI_MENU_DROP_W_MIN;
+    *out_w = max_w + UI_ZPX(UI_MENU_ITEM_PAD) * 2;
+    if (*out_w < UI_ZPX(UI_MENU_DROP_W_MIN)) *out_w = UI_ZPX(UI_MENU_DROP_W_MIN);
 
     // clamp to the window: shift left when the right edge would overflow
     if (*out_x + *out_w > ctx->win_w - 4)
@@ -344,15 +344,15 @@ static int measure_overflow_panel(UiContext* ctx, UiMenuBar* mb,
     *out_x = mb->mx + mb->overflow_x;
     *out_y = mb->my + mb->mh;
     int max_w = 0;
-    int h = UI_MENU_DROP_PAD * 2;
+    int h = UI_ZPX(UI_MENU_DROP_PAD) * 2;
     for (int i = 0; i < count; i++) {
-        if (items[i].kind == MI_SEPARATOR) { h += UI_MENU_SEP_H; continue; }
+        if (items[i].kind == MI_SEPARATOR) { h += UI_ZPX(UI_MENU_SEP_H); continue; }
         int w = menu_item_row_width(ctx, &items[i]);
         if (w > max_w) max_w = w;
-        h += UI_MENU_ITEM_H;
+        h += UI_ZPX(UI_MENU_ITEM_H);
     }
-    *out_w = max_w + UI_MENU_ITEM_PAD * 2;
-    if (*out_w < UI_MENU_DROP_W_MIN) *out_w = UI_MENU_DROP_W_MIN;
+    *out_w = max_w + UI_ZPX(UI_MENU_ITEM_PAD) * 2;
+    if (*out_w < UI_ZPX(UI_MENU_DROP_W_MIN)) *out_w = UI_ZPX(UI_MENU_DROP_W_MIN);
     if (*out_x + *out_w > ctx->win_w - 4)
         *out_x = ctx->win_w - 4 - *out_w;
     if (*out_x < 4) *out_x = 4;
@@ -409,8 +409,8 @@ bool ui_menubar_busy(UiContext* ctx) {
 static void draw_chip(UiMenuBar* mb, int slot, int x, int w) {
     float hot = mb->chip_hot[slot].v;
     float s = 1.0f - 0.10f * mb->chip_press[slot].v;
-    ui_layer_draw(NULL, UI_C_MENU_HOVER_BG, x + 1, 5, w - 2, UI_TITLEBAR_H - 10,
-                  UI_MENU_ITEM_RADIUS, x + w * 0.5f, UI_TITLEBAR_H * 0.5f, s, 0.0f, hot);
+    ui_layer_draw(NULL, UI_C_MENU_HOVER_BG, x + 1, 5, w - 2, UI_ZPX(UI_TITLEBAR_H) - 10,
+                  UI_ZPX(UI_MENU_ITEM_RADIUS), x + w * 0.5f, UI_ZPX(UI_TITLEBAR_H) * 0.5f, s, 0.0f, hot);
 }
 
 // paints a top-bar label scaled about its chip's centre, using the same press
@@ -419,12 +419,12 @@ static void draw_chip_label(UiContext* ctx, UiMenuBar* mb, int slot,
                             int x, int w, const char* lbl) {
     float s  = 1.0f - 0.10f * mb->chip_press[slot].v;   // must match draw_chip
     float cx = x + w * 0.5f;                            // chip centre x
-    float cy = UI_TITLEBAR_H * 0.5f;                    // chip centre y
+    float cy = UI_ZPX(UI_TITLEBAR_H) * 0.5f;                    // chip centre y
     int   lw = menu_label_width(ctx, lbl);
-    float base = (UI_TITLEBAR_H + UI_FS_BODY * 0.7f) * 0.5f;
+    float base = (UI_ZPX(UI_TITLEBAR_H) + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;
     float tx   = cx - lw * s * 0.5f;                    // label stays centred
     float by   = cy + (base - cy) * s;                  // baseline follows the scale
-    ui_draw_text_at(ctx, tx, by, lbl, (int)strlen(lbl), UI_FS_BODY * s,
+    ui_draw_text_at(ctx, tx, by, lbl, (int)strlen(lbl), UI_ZFS(UI_FS_BODY) * s,
                     UI_C_MENUBAR_FG);
 }
 
@@ -455,7 +455,7 @@ static void draw_ghosts(UiContext* ctx, UiMenuBar* mb, double now) {
             continue;
         }
         float e = t * t;                             // ease-in
-        ui_layer_draw(g->img, 0, g->x, g->y, g->w, g->h, UI_MENU_DROP_RADIUS,
+        ui_layer_draw(g->img, 0, g->x, g->y, g->w, g->h, UI_ZPX(UI_MENU_DROP_RADIUS),
                       g->ox, (float)g->y, g->s0 + (0.97f - g->s0) * e,
                       g->ty0 + (-6.0f - g->ty0) * e, g->a0 * (1.0f - e));
     }
@@ -497,7 +497,7 @@ static void draw_panel(UiContext* ctx, UiMenuBar* mb, int depth, uint64_t key,
         menu_draw_dropdown_panel(ctx, items, count, x, y, w, h, hover, next_open,
                                  &mb->hover[depth]);
     } else {
-        ui_layer_draw(p->img, 0, x, y, w, h, UI_MENU_DROP_RADIUS,
+        ui_layer_draw(p->img, 0, x, y, w, h, UI_ZPX(UI_MENU_DROP_RADIUS),
                       p->ox, (float)y, p->s, p->ty, p->a);
     }
 }

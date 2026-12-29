@@ -27,7 +27,7 @@ static void snapshot_walk(Widget* w, SnapshotTable* t) {
     e->w    = (int)floorf(w->w + 0.5f) + 2*SNAP_MARGIN;                // rounded screen width, padded
     int snap_h = (int)floorf(w->h + 0.5f) + 2*SNAP_MARGIN;             // rounded screen height, padded
     if (w->kind == WK_DROPDOWN && w->drop_open && w->drop_option_count > 0)
-        snap_h += w->drop_option_count * UI_INPUT_H;                  // include the open dropdown
+        snap_h += w->drop_option_count * UI_ZPX(UI_INPUT_H);                  // include the open dropdown
     e->h = snap_h;
     e->hash = ui_visual_hash(w);                                       // visual-state digest
     for (int i = 0; i < w->child_count; i++) snapshot_walk(w->children[i], t);  // recurse into children
@@ -90,7 +90,7 @@ static bool motion_blit_blocked(UiContext* ctx,
         int by = (int)floorf(w->y + 0.5f);
         int bw = (int)floorf(w->w + 0.5f);
         int bh = (int)floorf(w->h + 0.5f);
-        int dh = w->drop_option_count * UI_INPUT_H + bh;
+        int dh = w->drop_option_count * UI_ZPX(UI_INPUT_H) + bh;
         if (o->x < bx + bw && o->x + o->w > bx &&
             o->y < by + dh && o->y + o->h > by) return true;
         if (n->x < bx + bw && n->x + n->w > bx &&

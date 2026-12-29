@@ -66,6 +66,9 @@ Value sinter_ui_impl_fullscreen(UiContext* ctx, int argc, Value* argv);
 // table and returns a widget tree table (or none) which takes over rendering
 void ui_run_loop(UiContext* ctx, sinter_ui_run_fn fn, void* user);
 
+// page zoom (percent, 25..250; anything else resets to 100)
+void ui_zoom_set_percent(UiContext* ctx, double percent);
+
 // host paint hook
 void ui_window_paint_cb(void* user, int w, int h);
 

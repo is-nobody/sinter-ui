@@ -12,14 +12,14 @@
 
 // line height for a text-bearing widget kind
 static float text_line_h(WidgetKind k) {
-    if (k == WK_HEADING) return 30;              // headings get extra vertical room
-    return UI_LINE_H;                            // everything else uses body line height
+    if (k == WK_HEADING) return UI_ZPX(30);            // headings get extra vertical room
+    return UI_ZPX(UI_LINE_H);                            // everything else uses body line height
 }
 
 // font size for a text-bearing widget kind
 static float text_fs(WidgetKind k) {
-    if (k == WK_HEADING) return UI_FS_H1;        // headings render at the h1 size
-    return UI_FS_BODY;                           // everything else uses body size
+    if (k == WK_HEADING) return UI_ZFS(UI_FS_H1);        // headings render at the h1 size
+    return UI_ZFS(UI_FS_BODY);                           // everything else uses body size
 }
 
 // appends one [start, end) line range to the widget's cached breakdown
@@ -217,43 +217,43 @@ static void measure(UiContext* ctx, Widget* w, float avail_w) {
             break;
         }
         case WK_BUTTON: {                                    // single-line labelled widget
-            float fs = UI_FS_BODY;
+            float fs = UI_ZFS(UI_FS_BODY);
             float tw = ctx->font ? ui_text_measure_cached(ctx, w->text.ptr, w->text.len, fs) : w->text.len * 8.0f;
-            w->meas_w = tw + 24; w->meas_h = UI_BTN_H;       // fixed height and side padding
+            w->meas_w = tw + UI_ZPX(24); w->meas_h = UI_ZPX(UI_BTN_H);       // fixed height and side padding
             break;
         }
         case WK_CHECKBOX: {                                  // box plus label
-            float fs = UI_FS_BODY;
+            float fs = UI_ZFS(UI_FS_BODY);
             float tw = ctx->font ? ui_text_measure_cached(ctx, w->text.ptr, w->text.len, fs) : w->text.len*8.0f;
-            w->meas_w = UI_CB_SIZE + 8 + tw;                 // box, gap, then label
-            w->meas_h = UI_CB_SIZE;                          // height driven by the box
+            w->meas_w = UI_ZPX(UI_CB_SIZE) + 8 + tw;                 // box, gap, then label
+            w->meas_h = UI_ZPX(UI_CB_SIZE);                          // height driven by the box
             break;
         }
         case WK_TEXT_AREA: {                                 // multi-line editor
             int rows = w->text_area_rows > 0 ? w->text_area_rows : 6;
             w->meas_w = 300;                                 // fixed default width
-            w->meas_h = (float)(rows * UI_LINE_H + 16);      // rows plus top/bottom pad
+            w->meas_h = (float)(rows * UI_ZPX(UI_LINE_H) + 16);      // rows plus top/bottom pad
             break;
         }
         case WK_INPUT: {                                     // editable single line
-            float fs = UI_FS_BODY;
+            float fs = UI_ZFS(UI_FS_BODY);
             float tw = ctx->font ? ui_text_measure_cached(ctx, w->input_value.ptr,
                                                           w->input_value.len, fs) : w->input_value.len*8.0f;
-            w->meas_w = (tw > 200 ? tw : 200) + 16;          // grow with content, min 200px
-            w->meas_h = UI_INPUT_H;
+            w->meas_w = (tw > UI_ZPX(200) ? tw : UI_ZPX(200)) + UI_ZPX(16);          // grow with content, min 200px
+            w->meas_h = UI_ZPX(UI_INPUT_H);
             break;
         }
         case WK_NUMBER_INPUT: {                              // numeric input with step buttons
-            float fs = UI_FS_BODY;
+            float fs = UI_ZFS(UI_FS_BODY);
             float tw = ctx->font ? ui_text_measure_cached(ctx, w->input_value.ptr,
                                                           w->input_value.len, fs) : w->input_value.len*8.0f;
-            w->meas_w = tw + 80;                             // text + buttons + gaps
+            w->meas_w = tw + UI_ZPX(80);                             // text + buttons + gaps
             if (w->meas_w < 140) w->meas_w = 140;            // minimum width
-            w->meas_h = UI_INPUT_H;
+            w->meas_h = UI_ZPX(UI_INPUT_H);
             break;
         }
         case WK_DROPDOWN: {                                  // button plus hidden dropdown
-            float fs = UI_FS_BODY;
+            float fs = UI_ZFS(UI_FS_BODY);
             float maxw = 0;
             for (int i = 0; i < w->drop_option_count; i++) {
                 float ww = ctx->font ? ui_text_measure_cached(ctx, w->drop_options[i].ptr,
@@ -263,9 +263,9 @@ static void measure(UiContext* ctx, Widget* w, float avail_w) {
             float vw = ctx->font ? ui_text_measure_cached(ctx, w->drop_value.ptr,
                                                           w->drop_value.len, fs) : 0;
             if (vw > maxw) maxw = vw;
-            w->meas_w = maxw + 32;                           // text + side padding + chevron
+            w->meas_w = maxw + UI_ZPX(32);                           // text + side padding + chevron
             if (w->meas_w < 120) w->meas_w = 120;
-            w->meas_h = UI_INPUT_H;
+            w->meas_h = UI_ZPX(UI_INPUT_H);
             break;
         }
         case WK_TABLE: {                                     // columns of text rows
@@ -278,16 +278,16 @@ static void measure(UiContext* ctx, Widget* w, float avail_w) {
             for (int c = 0; c < nc; c++) total += cw[c];
             w->meas_w = total;
             int rows_drawn = (w->table_header ? 1 : 0) + w->table_row_count;
-            w->meas_h = (float)rows_drawn * UI_TABLE_ROW_H + 2;
+            w->meas_h = (float)rows_drawn * UI_ZPX(UI_TABLE_ROW_H) + 2;
             break;
         }
         case WK_TREE: {                                      // flat row list, one row per visible node
             w->meas_w = 240;
-            w->meas_h = (float)w->tree_node_count * UI_TREE_ROW_H + UI_TREE_PAD * 2;
+            w->meas_h = (float)w->tree_node_count * UI_ZPX(UI_TREE_ROW_H) + UI_ZPX(UI_TREE_PAD) * 2;
             break;
         }
         case WK_STATUSBAR: {
-            float h = UI_STATUSBAR_H;
+            float h = UI_ZPX(UI_STATUSBAR_H);
             float pad = w->padding;
             float inner_w = avail_w - pad*2;
             if (inner_w < 0) inner_w = 0;
@@ -304,14 +304,14 @@ static void measure(UiContext* ctx, Widget* w, float avail_w) {
             break;
         }
         case WK_STATUS_ITEM: {
-            float fs = UI_FS_SMALL;
+            float fs = UI_ZFS(UI_FS_SMALL);
             float tw = ctx->font ? ui_text_measure_cached(ctx, w->text.ptr, w->text.len, fs) : w->text.len * 8.0f;
-            w->meas_w = tw + UI_STATUS_ITEM_PAD * 2;
-            w->meas_h = UI_STATUSBAR_H;
+            w->meas_w = tw + UI_ZPX(UI_STATUS_ITEM_PAD) * 2;
+            w->meas_h = UI_ZPX(UI_STATUSBAR_H);
             break;
         }
         case WK_ICON: {                                        // fixed square glyph
-            float sz = w->icon_size > 0 ? w->icon_size : UI_ICON_DEFAULT_SIZE;
+            float sz = w->icon_size > 0 ? w->icon_size : UI_ZPX(UI_ICON_DEFAULT_SIZE);
             w->meas_w = sz;
             w->meas_h = sz;
             break;
@@ -321,7 +321,7 @@ static void measure(UiContext* ctx, Widget* w, float avail_w) {
             float natural = tabs_natural_width(ctx, w);
             if (avail_w > 0 && natural > avail_w) natural = avail_w;
             w->meas_w = natural;
-            w->meas_h = UI_TABS_H;
+            w->meas_h = UI_ZPX(UI_TABS_H);
             break;
         }
         case WK_SEPARATOR:                                   // full-width rule
@@ -363,8 +363,8 @@ static void measure(UiContext* ctx, Widget* w, float avail_w) {
                 w->meas_w = cross_max + pad*2;               // cross size is the widest child
                 w->meas_h = main_sum + pad*2;                // main size is the summed children
                 if (w->kind == WK_PANEL && w->text.len > 0) {
-                    w->meas_h += UI_DOCK_HEADER_H;
-                    if (w->collapsed) w->meas_h = UI_DOCK_HEADER_H + pad*2;
+                    w->meas_h += UI_ZPX(UI_DOCK_HEADER_H);
+                    if (w->collapsed) w->meas_h = UI_ZPX(UI_DOCK_HEADER_H) + pad*2;
                 }
             } else {
                 w->meas_w = main_sum + pad*2;
@@ -412,8 +412,8 @@ static void arrange(UiContext* ctx, Widget* w, float x, float y, float width, fl
     if (ih < 0) ih = 0;
 
     if (w->kind == WK_PANEL && w->text.len > 0) {
-        iy += UI_DOCK_HEADER_H;
-        ih -= UI_DOCK_HEADER_H;
+        iy += UI_ZPX(UI_DOCK_HEADER_H);
+        ih -= UI_ZPX(UI_DOCK_HEADER_H);
         if (ih < 0) ih = 0;
     }
     if (w->kind == WK_PANEL && w->collapsed) return;     // nothing to arrange
@@ -532,10 +532,10 @@ static void compute_subtree_bbox(Widget* w) {
     int cx1 = x1, cy1 = y1;
     if (w->kind == WK_VSCROLL) {
         int has_sb = w->content_h > (float)w->h;         // scrollbar steals width
-        cx1 = x0 + (has_sb ? (int)w->w - UI_SCROLL_W : (int)w->w);
+        cx1 = x0 + (has_sb ? (int)w->w - UI_ZPX(UI_SCROLL_W) : (int)w->w);
     } else if (w->kind == WK_HSCROLL) {
         int has_sb = w->content_h > (float)w->w;         // scrollbar steals height
-        cy1 = y0 + (has_sb ? (int)w->h - UI_SCROLL_W : (int)w->h);
+        cy1 = y0 + (has_sb ? (int)w->h - UI_ZPX(UI_SCROLL_W) : (int)w->h);
     }
 
     for (int i = 0; i < w->child_count; i++) {
@@ -558,7 +558,7 @@ static void compute_subtree_bbox(Widget* w) {
 
     // an open dropdown extends the drawn area below the button
     if (w->kind == WK_DROPDOWN && w->drop_open && w->drop_option_count > 0) {
-        int dropdown_bottom = y1 + w->drop_option_count * UI_INPUT_H;
+        int dropdown_bottom = y1 + w->drop_option_count * UI_ZPX(UI_INPUT_H);
         if (dropdown_bottom > y1) y1 = dropdown_bottom;
     }
 

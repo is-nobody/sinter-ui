@@ -16,13 +16,13 @@
 // hit test for titlebar buttons: 0 none, 1 min, 2 max, 3 close
 static int titlebar_button_at(UiContext* ctx, int x, int y) {
     if (!ctx->custom_chrome) return 0;
-    if (y < 0 || y >= UI_TITLEBAR_H) return 0;
+    if (y < 0 || y >= UI_ZPX(UI_TITLEBAR_H)) return 0;
 
-    const int sz  = UI_TB_BTN_SZ;
-    const int gap = UI_TB_BTN_GAP;
-    const int pr  = UI_TB_BTN_PAD;
-    int by = (UI_TITLEBAR_H - sz) / 2;
-    if (by < UI_TB_RESIZE) by = UI_TB_RESIZE;            // mirror the render layout
+    const int sz  = UI_ZPX(UI_TB_BTN_SZ);
+    const int gap = UI_ZPX(UI_TB_BTN_GAP);
+    const int pr  = UI_ZPX(UI_TB_BTN_PAD);
+    int by = (UI_ZPX(UI_TITLEBAR_H) - sz) / 2;
+    if (by < UI_ZPX(UI_TB_RESIZE)) by = UI_ZPX(UI_TB_RESIZE);            // mirror the render layout
     if (y < by || y >= by + sz) return 0;                // outside the button row
 
     int bx3 = ctx->win_w - pr - sz;                      // close is rightmost
@@ -38,9 +38,9 @@ static int titlebar_button_at(UiContext* ctx, int x, int y) {
 // true when (x, y) is inside the draggable portion of the titlebar
 static bool titlebar_is_drag(UiContext* ctx, int x, int y) {
     if (!ctx->custom_chrome) return false;
-    if (y < 0 || y >= UI_TITLEBAR_H) return false;
+    if (y < 0 || y >= UI_ZPX(UI_TITLEBAR_H)) return false;
     if (titlebar_button_at(ctx, x, y) != 0) return false;
-    if (y < UI_TB_RESIZE && (x < UI_TB_RESIZE || x >= ctx->win_w - UI_TB_RESIZE))
+    if (y < UI_ZPX(UI_TB_RESIZE) && (x < UI_ZPX(UI_TB_RESIZE) || x >= ctx->win_w - UI_ZPX(UI_TB_RESIZE)))
         return false;                                          // corners belong to resize
     return true;
 }
@@ -51,10 +51,10 @@ static const char* titlebar_resize_edge(UiContext* ctx, int x, int y) {
     if (ctx->window && ui_window_is_fullscreen(ctx->window))
         return NULL;                                          // no resize edges in fullscreen
     int w = ctx->win_w, h = ctx->win_h;
-    bool left   = x < UI_TB_RESIZE;
-    bool right  = x >= w - UI_TB_RESIZE;
-    bool top    = y < UI_TB_RESIZE;
-    bool bottom = y >= h - UI_TB_RESIZE;
+    bool left   = x < UI_ZPX(UI_TB_RESIZE);
+    bool right  = x >= w - UI_ZPX(UI_TB_RESIZE);
+    bool top    = y < UI_ZPX(UI_TB_RESIZE);
+    bool bottom = y >= h - UI_ZPX(UI_TB_RESIZE);
     if (top && left)     return "top-left";
     if (top && right)    return "top-right";
     if (bottom && left)  return "bottom-left";
@@ -149,7 +149,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                     int dy = e->y - ctx->pending_drag_y;
                     if (dx < 0) dx = -dx;                         // absolute displacement
                     if (dy < 0) dy = -dy;
-                    if (dx > UI_TAB_DRAG_THRESH || dy > UI_TAB_DRAG_THRESH) {
+                    if (dx > UI_ZPX(UI_TAB_DRAG_THRESH) || dy > UI_ZPX(UI_TAB_DRAG_THRESH)) {
                         ctx->pending_fullscreen_drag = false;     // consume the gesture
                         ui_window_toggle_fullscreen(ctx->window);
                         ctx->geometry_dirty = true;
@@ -268,9 +268,9 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                         ta_line_cache_ensure(ws, sc->input_value.ptr, sc->input_value.len);
                         int line_count = ws->line_count;
                         if (line_count < 1) line_count = 1;
-                        int content_h = line_count * UI_LINE_H;
-                        int inner_h = hh - 12;
-                        if (inner_h < UI_LINE_H) inner_h = UI_LINE_H;
+                        int content_h = line_count * UI_ZPX(UI_LINE_H);
+                        int inner_h = hh - UI_ZPX(12);
+                        if (inner_h < UI_ZPX(UI_LINE_H)) inner_h = UI_ZPX(UI_LINE_H);
                         
                         double maxs = content_h - inner_h;
                         if (maxs > 0) {
@@ -337,13 +337,13 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                            dw->kind == WK_TEXT_AREA)) {         // input: extend selection
                     WidgetState* s = ui_state_get(ctx, dw->id);
                     if (s->sel_anchor < 0) s->sel_anchor = s->cursor;  // first drag: seed anchor
-                    int offset_x = (dw->kind == WK_NUMBER_INPUT) ? 28 : 0;
-                    int offset_y = (dw->kind == WK_TEXT_AREA) ? (dw->bare ? 8 : 6) : 0;
+                    int offset_x = (dw->kind == WK_NUMBER_INPUT) ? UI_ZPX(28) : 0;
+                    int offset_y = (dw->kind == WK_TEXT_AREA) ? (dw->bare ? UI_ZPX(8) : UI_ZPX(6)) : 0;
                     if (dw->kind == WK_TEXT_AREA) {
                         int px = dw->bare ? 12 : 8;
                         offset_x += ta_gutter_width(ctx, dw, px) + px;
                     } else if (dw->kind == WK_INPUT) {
-                        offset_x += 8;
+                        offset_x += UI_ZPX(8);
                     }
                     float local_x = (float)e->x - dw->x - offset_x;
                     float local_y = (float)e->y - dw->y - offset_y;
@@ -365,7 +365,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                 int by = (int)floorf(w->y + 0.5f);
                 int bw = (int)floorf(w->w + 0.5f);
                 int bh = (int)floorf(w->h + 0.5f);
-                int dh = w->drop_option_count * UI_INPUT_H;
+                int dh = w->drop_option_count * UI_ZPX(UI_INPUT_H);
                 if (e->x >= bx && e->x < bx + bw &&
                     e->y >= by + bh && e->y < by + bh + dh) {
                     // option highlight is an appearance change outside any
@@ -415,10 +415,10 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
 
                 // wk_tree: track which row is under the pointer
                 if (h && h->kind == WK_TREE) {
-                    int local_y = e->y - (int)h->y - UI_TREE_PAD;  // skip the inner top pad
+                    int local_y = e->y - (int)h->y - UI_ZPX(UI_TREE_PAD);  // skip the inner top pad
                     int row = -1;
                     if (local_y >= 0 && h->tree_node_count > 0) {
-                        row = local_y / UI_TREE_ROW_H;
+                        row = local_y / UI_ZPX(UI_TREE_ROW_H);
                         if (row >= h->tree_node_count) row = -1;
                     }
                     WidgetState* ts = ui_state_get(ctx, h->id);
@@ -510,14 +510,14 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                     int hh = (int)floorf(w->h + 0.5f);
 
                     if (w->kind == WK_VSCROLL && w->content_h > (float)hh) {
-                        int sb_x = wx + ww - UI_SCROLL_W;
+                        int sb_x = wx + ww - UI_ZPX(UI_SCROLL_W);
                         double maxs = w->content_h - hh;
                         double t = maxs > 0 ? w->scroll_y / maxs : 0;
                         int th = (int)(hh * (hh / w->content_h));
                         if (th < 24) th = 24;
                         int ty = wy + (int)(t * (hh - th));
                         
-                        if (e->x >= sb_x && e->x < sb_x + UI_SCROLL_W &&
+                        if (e->x >= sb_x && e->x < sb_x + UI_ZPX(UI_SCROLL_W) &&
                             e->y >= ty && e->y < ty + th) {
                             ctx->scrollbar_drag_id = w->id;
                             ctx->scrollbar_drag_start_y = e->y;
@@ -527,7 +527,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                             break;
                         }
                     } else if (w->kind == WK_HSCROLL && w->content_h > (float)ww) {
-                        int sb_y = wy + hh - UI_SCROLL_W;   // horizontal scrollbar strip
+                        int sb_y = wy + hh - UI_ZPX(UI_SCROLL_W);   // horizontal scrollbar strip
                         double maxs = w->content_h - ww;
                         double t = maxs > 0 ? w->scroll_y / maxs : 0;
                         int tw = (int)(ww * (ww / w->content_h));
@@ -535,7 +535,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                         int tx = wx + (int)(t * (ww - tw));
 
                         if (e->x >= tx && e->x < tx + tw &&
-                            e->y >= sb_y && e->y < sb_y + UI_SCROLL_W) {
+                            e->y >= sb_y && e->y < sb_y + UI_ZPX(UI_SCROLL_W)) {
                             ctx->scrollbar_drag_id = w->id;
                             ctx->scrollbar_drag_start_x = e->x;
                             ctx->scrollbar_drag_start_scroll = w->scroll_y;
@@ -548,12 +548,12 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                         ta_line_cache_ensure(ws, w->input_value.ptr, w->input_value.len);
                         int line_count = ws->line_count;
                         if (line_count < 1) line_count = 1;
-                        int content_h = line_count * UI_LINE_H;
-                        int inner_h = hh - 12;
-                        if (inner_h < UI_LINE_H) inner_h = UI_LINE_H;
+                        int content_h = line_count * UI_ZPX(UI_LINE_H);
+                        int inner_h = hh - UI_ZPX(12);
+                        if (inner_h < UI_ZPX(UI_LINE_H)) inner_h = UI_ZPX(UI_LINE_H);
                         
                         if (content_h > inner_h) {
-                            int sb_x = wx + ww - UI_SCROLL_W - 2;
+                            int sb_x = wx + ww - UI_ZPX(UI_SCROLL_W) - 2;
                             double maxs = content_h - inner_h;
                             double t = maxs > 0 ? w->scroll_y / maxs : 0;
                             if (t < 0) t = 0;
@@ -562,7 +562,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                             if (th < 24) th = 24;
                             int ty = wy + 2 + (int)(t * ((hh - 4) - th));
                             
-                            if (e->x >= sb_x && e->x < sb_x + UI_SCROLL_W &&
+                            if (e->x >= sb_x && e->x < sb_x + UI_ZPX(UI_SCROLL_W) &&
                                 e->y >= ty && e->y < ty + th) {
                                 ctx->scrollbar_drag_id = w->id;
                                 ctx->scrollbar_drag_start_y = e->y;
@@ -630,7 +630,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                     int by = (int)floorf(w->y + 0.5f);
                     int bw = (int)floorf(w->w + 0.5f);
                     int bh = (int)floorf(w->h + 0.5f);
-                    int dh = w->drop_option_count * UI_INPUT_H;
+                    int dh = w->drop_option_count * UI_ZPX(UI_INPUT_H);
                     if (e->x >= bx && e->x < bx + bw && e->y >= by + bh && e->y < by + bh + dh) {
                         open_drop = w;
                         break;
@@ -639,7 +639,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                 if (open_drop) {
                     int by = (int)floorf(open_drop->y + 0.5f);
                     int bh = (int)floorf(open_drop->h + 0.5f);
-                    int idx = (e->y - by - bh) / UI_INPUT_H;
+                    int idx = (e->y - by - bh) / UI_ZPX(UI_INPUT_H);
                     if (idx >= 0 && idx < open_drop->drop_option_count) {
                         Str* opt = &open_drop->drop_options[idx];
                         UiEvent cev; memset(&cev, 0, sizeof(cev));
@@ -675,8 +675,8 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                     if (h && h->kind == WK_PANEL && h->text.len > 0) {
                         int local_y = e->y - (int)h->y;
                         int local_x = e->x - (int)h->x;
-                        if (local_y >= 0 && local_y < UI_DOCK_HEADER_H) {
-                            if (local_x >= (int)h->w - 24) {
+                        if (local_y >= 0 && local_y < UI_ZPX(UI_DOCK_HEADER_H)) {
+                            if (local_x >= (int)h->w - UI_ZPX(24)) {
                                 h->visible = false;
                                 
                                 UiEvent cev; memset(&cev, 0, sizeof(cev));
@@ -746,13 +746,13 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                         }
                         if (h->kind == WK_INPUT || h->kind == WK_NUMBER_INPUT ||
                             h->kind == WK_TEXT_AREA) {
-                            int offset_x = (h->kind == WK_NUMBER_INPUT) ? 28 : 0;
-                            int offset_y = (h->kind == WK_TEXT_AREA) ? (h->bare ? 8 : 6) : 0;
+                            int offset_x = (h->kind == WK_NUMBER_INPUT) ? UI_ZPX(28) : 0;
+                            int offset_y = (h->kind == WK_TEXT_AREA) ? (h->bare ? UI_ZPX(8) : UI_ZPX(6)) : 0;
                             if (h->kind == WK_TEXT_AREA) {
                                 int px = h->bare ? 12 : 8;
                                 offset_x += ta_gutter_width(ctx, h, px) + px;
                             } else if (h->kind == WK_INPUT) {
-                                offset_x += 8;
+                                offset_x += UI_ZPX(8);
                             }
                             float local_x = (float)e->x - h->x - offset_x;
                             float local_y = (float)e->y - h->y - offset_y;
@@ -907,11 +907,11 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                     ta_line_cache_ensure(s, h->input_value.ptr, h->input_value.len);
                     int line_count = s->line_count;
                     if (line_count < 1) line_count = 1;
-                    int content_h = line_count * UI_LINE_H;
-                    int inner_h   = (int)h->h - 12;
+                    int content_h = line_count * UI_ZPX(UI_LINE_H);
+                    int inner_h   = (int)h->h - UI_ZPX(12);
                     int max_scroll = content_h - inner_h;
                     if (max_scroll > 0) {                     // only eat the wheel if it scrolls
-                        double target = s->scroll_target + e->scroll_dy * UI_LINE_H;
+                        double target = s->scroll_target + e->scroll_dy * UI_ZPX(UI_LINE_H);
                         if (target < 0)          target = 0;
                         if (target > max_scroll) target = max_scroll;
                         // user scroll input answers in full, in its own frame
@@ -1018,9 +1018,9 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                         // text_area: Page Up/Down move the caret by a full viewport
                         if (w->kind == WK_TEXT_AREA &&
                             (e->key == UI_KEY_PAGE_UP || e->key == UI_KEY_PAGE_DOWN)) {
-                            int inner_h = (int)w->h - 12;
-                            if (inner_h < UI_LINE_H) inner_h = UI_LINE_H;
-                            int page_lines = inner_h / UI_LINE_H;
+                            int inner_h = (int)w->h - UI_ZPX(12);
+                            if (inner_h < UI_ZPX(UI_LINE_H)) inner_h = UI_ZPX(UI_LINE_H);
+                            int page_lines = inner_h / UI_ZPX(UI_LINE_H);
                             if (page_lines < 1) page_lines = 1;
                             int dir = (e->key == UI_KEY_PAGE_DOWN) ? 1 : -1;
                             for (int k = 0; k < page_lines; k++)

@@ -418,6 +418,11 @@ bool sinter_ui_toggle_fullscreen(SinterUIContext* ctx) {
     return res;
 }
 
+// page zoom: 25 to 250 applies; anything else (including NaN) resets to 100
+void sinter_ui_set_zoom(SinterUIContext* ctx, double percent) {
+    ui_zoom_set_percent((UiContext*)ctx, percent);
+}
+
 // open a modal dialog from a descriptor table
 void sinter_ui_dialog(SinterUIContext* ctx, sinter_ui_value descr) {
     UiContext* c = (UiContext*)ctx;

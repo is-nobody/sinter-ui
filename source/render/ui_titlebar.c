@@ -60,15 +60,15 @@ bool ui_titlebar_button_rect(UiContext* ctx, int id,
                              int* out_x, int* out_y, int* out_w, int* out_h) {
     if (!ctx->custom_chrome || id < 1 || id > 3) return false;   // nothing to hit
     int w = ctx->win_w;
-    int h = UI_TITLEBAR_H;
+    int h = UI_ZPX(UI_TITLEBAR_H);
     if (w <= 0 || h <= 0) return false;                          // degenerate surface
 
     // same layout the renderer uses, so damage rects match the drawn buttons
-    const int sz  = UI_TB_BTN_SZ;
-    const int gap = UI_TB_BTN_GAP;
-    const int pr  = UI_TB_BTN_PAD;
+    const int sz  = UI_ZPX(UI_TB_BTN_SZ);
+    const int gap = UI_ZPX(UI_TB_BTN_GAP);
+    const int pr  = UI_ZPX(UI_TB_BTN_PAD);
     int by  = (h - sz) / 2;
-    if (by < UI_TB_RESIZE) by = UI_TB_RESIZE;                    // keep clear of the resize strip
+    if (by < UI_ZPX(UI_TB_RESIZE)) by = UI_ZPX(UI_TB_RESIZE);                    // keep clear of the resize strip
     int bx3 = w - pr - sz;
     int bx2 = bx3 - gap - sz;
     int bx1 = bx2 - gap - sz;
@@ -118,18 +118,18 @@ void ui_render_titlebar(UiContext* ctx) {
     if (!ctx->custom_chrome) return;                     // feature disabled
 
     int w = ctx->win_w;
-    int h = UI_TITLEBAR_H;
+    int h = UI_ZPX(UI_TITLEBAR_H);
     if (w <= 0 || h <= 0) return;                        // degenerate surface
 
     ui_painter_fill_rect(0, 0, w, h - 1, UI_C_TB_BG);    // titlebar background
     ui_painter_fill_rect(0, h - 1, w, 1, UI_C_BORDER);   // hairline underneath
 
     // three floating 28x28 buttons pinned to the right with a small gap
-    const int sz  = UI_TB_BTN_SZ;
-    const int gap = UI_TB_BTN_GAP;
-    const int pr  = UI_TB_BTN_PAD;
+    const int sz  = UI_ZPX(UI_TB_BTN_SZ);
+    const int gap = UI_ZPX(UI_TB_BTN_GAP);
+    const int pr  = UI_ZPX(UI_TB_BTN_PAD);
     int by  = (h - sz) / 2;
-    if (by < UI_TB_RESIZE) by = UI_TB_RESIZE;            // keep buttons clear of the resize strip
+    if (by < UI_ZPX(UI_TB_RESIZE)) by = UI_ZPX(UI_TB_RESIZE);            // keep buttons clear of the resize strip
     int bx3 = w - pr - sz;
     int bx2 = bx3 - gap - sz;
     int bx1 = bx2 - gap - sz;
@@ -182,13 +182,13 @@ void ui_render_titlebar(UiContext* ctx) {
     // window title placement
     const int left_pad  = 14;                         // gap from the window edge
     const int right_pad = 10;                         // gap before the minimize button
-    float fs   = UI_FS_BODY;
+    float fs   = UI_ZFS(UI_FS_BODY);
     float base = (h + fs * 0.7f) * 0.5f;
 
     if (ctx->menubar) {
         int region_right = bx1 - right_pad;           // right edge of the title area
         int region_left  = left_pad + ui_menubar_preferred_width(ctx)
-                                    + UI_MENU_BAR_TITLE_GAP;
+                                    + UI_ZPX(UI_MENU_BAR_TITLE_GAP);
         if (region_left > region_right) region_left = region_right;  // squeezed window
         int drawn_w = draw_title_fitted(ctx, region_left, region_right,
                                         true, base, fs);             // right-aligned

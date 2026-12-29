@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <math.h>
 
-// matches UI_TITLEBAR_H in ui_theme.h; duplicated here so the platform layer
+// matches UI_ZPX(UI_TITLEBAR_H) in ui_theme.h; duplicated here so the platform layer
 // never pulls widget theme constants. used only as the default child offset.
 #define UI_X11_TITLEBAR_H 35
 
@@ -963,7 +963,7 @@ bool ui_window_viewport_ensure_child(UiWindow* w) {
 
     int cx = (w->child_x >= 0) ? w->child_x : 0;
     int cy = (w->child_y >= 0) ? w->child_y
-                               : (w->decorated ? 0 : UI_X11_TITLEBAR_H);
+                               : (w->decorated ? 0 : UI_ZPX(UI_X11_TITLEBAR_H));
     int cw = (w->child_w > 0) ? w->child_w : w->w;
     int ch = (w->child_h > 0) ? w->child_h : (w->h - cy);
     if (ch < 1) ch = 1;

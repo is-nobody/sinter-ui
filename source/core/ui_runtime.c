@@ -242,8 +242,8 @@ void rebuild_and_draw(UiContext* ctx) {
                     Widget* root = ui_widget_alloc(ctx);          // synthesize a vbox root
                     root->kind = WK_VBOX;
                     root->id = ui_hash_id(0, "__root__", 0);
-                    root->padding = UI_PAD_SCREEN;
-                    root->gap = UI_GAP;
+                    root->padding = UI_ZPX(UI_PAD_SCREEN);
+                    root->gap = UI_ZPX(UI_GAP);
                     for (int i = 1; ; i++) {                      // walk 1-based array children
                         Value vv;
                         if (!uival_table_get(t, MAKE_NUMBER((double)i), &vv)) break;
@@ -263,7 +263,7 @@ void rebuild_and_draw(UiContext* ctx) {
             Widget* root = ui_widget_alloc(ctx);
             root->kind = WK_VBOX;
             root->id = ui_hash_id(0, "__root__", 0);
-            root->padding = UI_PAD_SCREEN;
+            root->padding = UI_ZPX(UI_PAD_SCREEN);
             ctx->root = root;
         }
         // remember what we just built so the next frame can compare
@@ -272,13 +272,13 @@ void rebuild_and_draw(UiContext* ctx) {
         ctx->descr_hash_valid = true;
     }
 
-    int top       = ctx->custom_chrome ? UI_TITLEBAR_H : 0;       // titlebar reserved at the top
+    int top       = ctx->custom_chrome ? UI_ZPX(UI_TITLEBAR_H) : 0;       // titlebar reserved at the top
     int mb_h      = ui_menubar_height(ctx);                       // menu bar reserved below it
     int content_t = top + mb_h;                                   // top edge of the widget tree
 
     int pad = 0;
 #ifdef __ANDROID__
-    pad = UI_PAD_SCREEN;                                          // physical screen margins
+    pad = UI_ZPX(UI_PAD_SCREEN);                                          // physical screen margins
 #endif
 
     ctx->root->x = (float)pad;
@@ -430,13 +430,13 @@ void redraw_only(UiContext* ctx) {
     ctx->pace_work_t0 = 0.0;                                   // consumed, never reused
     ctx->overlay_damage_count = 0;                                // full repaint covers them all
 
-    int top       = ctx->custom_chrome ? UI_TITLEBAR_H : 0;       // titlebar reserved at the top
+    int top       = ctx->custom_chrome ? UI_ZPX(UI_TITLEBAR_H) : 0;       // titlebar reserved at the top
     int mb_h      = ui_menubar_height(ctx);                       // menu bar reserved below it
     int content_t = top + mb_h;                                   // top edge of the widget tree
 
     int pad = 0;
 #ifdef __ANDROID__
-    pad = UI_PAD_SCREEN;
+    pad = UI_ZPX(UI_PAD_SCREEN);
 #endif
 
     ctx->root->x = (float)pad;
@@ -597,7 +597,7 @@ void ui_ime_sync(UiContext* ctx) {
 Value sinter_ui_impl_init(UiContext* ctx, int argc, Value* argv) {
     if (ctx->window) return MAKE_BOOL(true);                      // already initialised
     int w = 640, h = 480;                                         // default window size
-    int min_w = UI_MIN_W, min_h = UI_MIN_H;                       // default minimum size
+    int min_w = UI_ZPX(UI_MIN_W), min_h = UI_ZPX(UI_MIN_H);                       // default minimum size
     char* title = NULL;
     bool chrome = true;                                           // custom titlebar on by default
     if (argc >= 1 && IS_TABLE(argv[0])) {                         // optional options table
@@ -606,8 +606,8 @@ Value sinter_ui_impl_init(UiContext* ctx, int argc, Value* argv) {
         h = (int)ui_table_get_num(ctx, t, "height", 480);             // height override
         title  = ui_table_get_str_dup(ctx, t, "title");               // title override
         chrome = ui_table_get_bool(ctx, t, "titlebar", true);         // default: on
-        min_w = (int)ui_table_get_num(ctx, t, "min_width",  UI_MIN_W);  // minimum width
-        min_h = (int)ui_table_get_num(ctx, t, "min_height", UI_MIN_H);  // minimum height
+        min_w = (int)ui_table_get_num(ctx, t, "min_width",  UI_ZPX(UI_MIN_W));  // minimum width
+        min_h = (int)ui_table_get_num(ctx, t, "min_height", UI_ZPX(UI_MIN_H));  // minimum height
     }
     const char* use_title = title ? title : "Sinter UI";            // fall back to default title
     #ifdef __ANDROID__
@@ -776,7 +776,7 @@ Value sinter_ui_impl_set_title(UiContext* ctx, int argc, Value* argv) {
         strncpy(ctx->title, s, sizeof(ctx->title) - 1);           // mirror for the custom titlebar
         ctx->title[sizeof(ctx->title) - 1] = 0;
         if (ctx->custom_chrome)                                   // titlebar text and menubar room change
-            ui_overlay_damage_add(ctx, 0, 0, ctx->win_w, UI_TITLEBAR_H);
+            ui_overlay_damage_add(ctx, 0, 0, ctx->win_w, UI_ZPX(UI_TITLEBAR_H));
         ctx->redraw_needed = true;                                // schedule a repaint
     }
     return MAKE_NONE();

@@ -102,7 +102,7 @@ static bool blit_blocked(UiContext* ctx, int x, int y, int rw, int rh) {
         int by = (int)floorf(w->y + 0.5f);
         int bw = (int)floorf(w->w + 0.5f);
         int bh = (int)floorf(w->h + 0.5f);
-        int dh = w->drop_option_count * UI_INPUT_H;
+        int dh = w->drop_option_count * UI_ZPX(UI_INPUT_H);
         if (bx < x + rw && bx + bw > x &&
             by + bh < y + rh && by + bh + dh > y)
             return true;                               // popup overlaps the viewport
@@ -123,7 +123,7 @@ static void cand_region(Widget* w, WidgetState* s,
                         int* cw, int* ch, bool* has_sb) {
     if (w->kind == WK_VSCROLL) {
         *has_sb = w->content_h > (float)hh;
-        *cw = *has_sb ? ww - UI_SCROLL_W : ww;
+        *cw = *has_sb ? ww - UI_ZPX(UI_SCROLL_W) : ww;
         if (*cw < 1) *cw = 1;
         *ch = hh;
         return;
@@ -131,12 +131,12 @@ static void cand_region(Widget* w, WidgetState* s,
     // text_area: inner_h mirrors the renderer's own viewport math
     ta_line_cache_ensure(s, w->input_value.ptr, w->input_value.len);
     int line_count = s->line_count < 1 ? 1 : s->line_count;
-    int content_h  = line_count * UI_LINE_H;
+    int content_h  = line_count * UI_ZPX(UI_LINE_H);
     int pad_y      = w->bare ? 8 : 6;
     int inner_h    = hh - pad_y * 2;
-    if (inner_h < UI_LINE_H) inner_h = UI_LINE_H;
+    if (inner_h < UI_ZPX(UI_LINE_H)) inner_h = UI_ZPX(UI_LINE_H);
     *has_sb = content_h > inner_h;
-    int sb_w = *has_sb ? UI_SCROLL_W : 0;
+    int sb_w = *has_sb ? UI_ZPX(UI_SCROLL_W) : 0;
     *cw = ww - 2 - sb_w;               // inner box minus the scrollbar column
     if (*cw < 1) *cw = 1;
     *ch = hh - 2;                      // rows strictly inside the border frame
@@ -152,17 +152,17 @@ static void cand_damage(Widget* w, int dy, UiContext* ctx, bool has_sb) {
 
     if (w->kind == WK_VSCROLL) {
         // strip: the rows the shift just uncovered, plus the scrollbar column
-        int cw = has_sb ? ww - UI_SCROLL_W : ww;         // content columns
+        int cw = has_sb ? ww - UI_ZPX(UI_SCROLL_W) : ww;         // content columns
         if (cw < 1) cw = 1;
         if (dy > 0)  ui_damage_add(ctx, x, y + hh - dy, cw, dy);
         if (dy < 0)  ui_damage_add(ctx, x, y, cw, -dy);
-        if (has_sb)  ui_damage_add(ctx, x + cw, y, UI_SCROLL_W, hh);
+        if (has_sb)  ui_damage_add(ctx, x + cw, y, UI_ZPX(UI_SCROLL_W), hh);
     } else {
         // text_area: the copy covers the inner box rows
         if (dy > 0)  ui_damage_add(ctx, x, y + hh - 1 - dy, ww, dy + 1);
         if (dy < 0)  ui_damage_add(ctx, x, y, ww, -dy + 1);
-        if (has_sb)  ui_damage_add(ctx, x + ww - UI_SCROLL_W - 2, y,
-                                   UI_SCROLL_W + 2, hh);
+        if (has_sb)  ui_damage_add(ctx, x + ww - UI_ZPX(UI_SCROLL_W) - 2, y,
+                                   UI_ZPX(UI_SCROLL_W) + 2, hh);
     }
 }
 
@@ -203,17 +203,17 @@ static void hover_rows_damage(UiContext* ctx, Widget* sc) {
         int x  = (int)floorf(w->x + 0.5f);
         int y  = (int)floorf(w->y + 0.5f);
         int ww = (int)floorf(w->w + 0.5f);
-        int inner_x = x + UI_TREE_PAD;
-        int inner_w = ww - UI_TREE_PAD * 2;
-        int inner_y = y + UI_TREE_PAD;
+        int inner_x = x + UI_ZPX(UI_TREE_PAD);
+        int inner_w = ww - UI_ZPX(UI_TREE_PAD) * 2;
+        int inner_y = y + UI_ZPX(UI_TREE_PAD);
         if (inner_w <= 0) continue;
 
         if (old_row >= 0)                             // erase the old highlight
-            ui_damage_add(ctx, inner_x, inner_y + old_row * UI_TREE_ROW_H,
-                          inner_w, UI_TREE_ROW_H);
+            ui_damage_add(ctx, inner_x, inner_y + old_row * UI_ZPX(UI_TREE_ROW_H),
+                          inner_w, UI_ZPX(UI_TREE_ROW_H));
         if (new_row >= 0)                             // paint the new one
-            ui_damage_add(ctx, inner_x, inner_y + new_row * UI_TREE_ROW_H,
-                          inner_w, UI_TREE_ROW_H);
+            ui_damage_add(ctx, inner_x, inner_y + new_row * UI_ZPX(UI_TREE_ROW_H),
+                          inner_w, UI_ZPX(UI_TREE_ROW_H));
     }
 }
 

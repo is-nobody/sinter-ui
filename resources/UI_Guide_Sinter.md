@@ -7,7 +7,7 @@ Two Sinter rules matter in all the examples: dot access works only on modules (`
 
 ## Table of Contents
 - **Concepts:** [Hello World](#hello-world) · [The Model](#the-model) · [Passing Options](#passing-options) · [Events](#events) · [Common Options](#common-options) · [Identity and State](#identity-and-state)
-- **Window and loop:** [ui.init](#uiinitopts) · [ui.shutdown](#uishutdown) · [ui.set_title](#uiset_titletitle) · [ui.window_size](#uiwindow_size) · [ui.fullscreen](#uifullscreenenable) · [ui.render](#uirendertree) · [ui.run](#uiruncallback) · [ui.next_event](#uinext_event)
+- **Window and loop:** [ui.init](#uiinitopts) · [ui.shutdown](#uishutdown) · [ui.set_title](#uiset_titletitle) · [ui.window_size](#uiwindow_size) · [ui.fullscreen](#uifullscreenenable) · [ui.set_zoom](#uiset_zoompercent) · [ui.render](#uirendertree) · [ui.run](#uiruncallback) · [ui.next_event](#uinext_event)
 - **Widgets:** [ui.text](#uitextcontent-opts) · [ui.heading](#uiheadingcontent-opts) · [ui.button](#uibuttonlabel-opts) · [ui.checkbox](#uicheckboxlabel-checked-opts) · [ui.input](#uiinputvalue-opts) · [ui.text_area](#uitext_areavalue-opts) · [ui.number_input](#uinumber_inputvalue-opts) · [ui.dropdown](#uidropdownvalue-items-opts) · [ui.icon](#uiiconname-size_or_opts) · [ui.icon_names](#uiicon_names) · [ui.separator](#uiseparator) · [ui.spacer](#uispacersize-opts) · [ui.table](#uitablecolumns-rows-opts) · [ui.tree](#uitreenodes-opts) · [ui.tabs](#uitabstabs-opts) · [ui.statusbar](#uistatusbaropts)
 - **Containers:** [Layout](#layout) · [ui.vbox / ui.hbox](#uivboxchildren-opts--uihboxchildren-opts) · [ui.panel](#uipanelchildren-opts) · [ui.vscroll / ui.hscroll](#uivscrollchildren-opts--uihscrollchildren-opts)
 - **Overlays:** [ui.menubar](#uimenubarmenus) · [ui.context_menu](#uicontext_menuitems-x-y) · [ui.dialog](#uidialogdesc) · [ui.notification](#uinotificationdesc)
@@ -275,6 +275,17 @@ state = ui.fullscreen()        // toggle
 state = ui.fullscreen(true)    // on
 state = ui.fullscreen(false)   // off
 ```
+
+## ui.set_zoom(percent)
+Sets the page zoom, the same way a browser does: fonts, spacing and widgets all scale together, and the layout reflows to fit the window. Pass a number from 25 to 250, where 100 is the normal size. Any other value, including a string or a number out of range, resets the zoom to 100.
+
+```sinter
+ui.set_zoom(150)    // 1.5x
+ui.set_zoom(50)     // half size
+ui.set_zoom(600)    // out of range: back to 100
+```
+
+The zoom applies to every window in the program and stays until it is changed.
 
 ## ui.render(tree)
 Sets the tree to display. The argument is required; `ui.render(none)` clears the window content.

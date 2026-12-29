@@ -6,6 +6,7 @@
 #ifndef UI_THEME_H
 #define UI_THEME_H
 #include <stdint.h>
+#include <math.h>
 
 #define UI_C_BG         0xFF1E1E1Eu    // window background
 #define UI_C_BAR        0xFF181818u    // title/menu bar background
@@ -237,5 +238,19 @@
 #define UI_C_GUTTER_BG      0xFF1E1E1Eu  // matches the editor background
 #define UI_C_GUTTER_FG      0xFF6E6E6Eu  // inactive line numbers (muted)
 #define UI_C_GUTTER_FG_ACT  0xFFD4D4D4u  // active line number (white)
+
+// page zoom: ui_zoom_scale is the zoom as a factor (1.0 = 100%), set by sinter_ui_set_zoom.
+// every px-valued metric is read through UI_ZPX or UI_ZFS, so the whole layout scales together.
+extern float ui_zoom_scale;
+
+// scales a whole-pixel metric; a positive metric never rounds down to nothing
+static inline int UI_ZPX(int v) {
+    if (v == 0) return 0;
+    int s = (int)lroundf((float)v * ui_zoom_scale);
+    return s < 1 ? 1 : s;
+}
+
+// scales a font size; kept fractional so text measurement stays exact
+static inline float UI_ZFS(float v) { return v * ui_zoom_scale; }
 
 #endif

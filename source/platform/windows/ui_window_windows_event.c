@@ -85,7 +85,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ScreenToClient(hwnd, &pt);
             RECT rc; GetClientRect(hwnd, &rc);
 
-            const int b = UI_TB_RESIZE;
+            const int b = UI_ZPX(UI_TB_RESIZE);
             bool left   = pt.x < b;
             bool right  = pt.x >= rc.right  - b;
             bool top    = pt.y < b;
@@ -101,13 +101,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (top)             return HTTOP;
             if (bottom)          return HTBOTTOM;
 
-            if (pt.y < UI_TITLEBAR_H) {                  // inside the custom titlebar
+            if (pt.y < UI_ZPX(UI_TITLEBAR_H)) {                  // inside the custom titlebar
                 // the three window buttons live in the client; hit test them as HTCLIENT
-                const int sz  = UI_TB_BTN_SZ;
-                const int gap = UI_TB_BTN_GAP;
-                const int pr  = UI_TB_BTN_PAD;
-                int by  = (UI_TITLEBAR_H - sz) / 2;
-                if (by < UI_TB_RESIZE) by = UI_TB_RESIZE;
+                const int sz  = UI_ZPX(UI_TB_BTN_SZ);
+                const int gap = UI_ZPX(UI_TB_BTN_GAP);
+                const int pr  = UI_ZPX(UI_TB_BTN_PAD);
+                int by  = (UI_ZPX(UI_TITLEBAR_H) - sz) / 2;
+                if (by < UI_ZPX(UI_TB_RESIZE)) by = UI_ZPX(UI_TB_RESIZE);
                 int bx3 = rc.right - pr - sz;
                 int bx2 = bx3 - gap - sz;
                 int bx1 = bx2 - gap - sz;

@@ -37,8 +37,8 @@ void notif_place_all(UiContext* ctx) {
         UiNotification* n = ctx->notifs[i];
         if (!n->window) continue;                        // skip entries without a live window
 
-        int px = n->work_x + n->work_w - n->win_w - UI_NOTIF_MARGIN;  // right edge of the work area
-        int py = n->work_y + n->work_h - n->win_h - UI_NOTIF_MARGIN - from_bottom;  // stacked upward
+        int px = n->work_x + n->work_w - n->win_w - UI_ZPX(UI_NOTIF_MARGIN);  // right edge of the work area
+        int py = n->work_y + n->work_h - n->win_h - UI_ZPX(UI_NOTIF_MARGIN) - from_bottom;  // stacked upward
 
         // ease-out cubic: fast takeoff, settles gently into place
         double t = n->anim_t;                            // 0 = off-screen, 1 = settled
@@ -48,7 +48,7 @@ void notif_place_all(UiContext* ctx) {
         double ease = 1.0 - inv*inv*inv;                 // cubic ease-out curve
 
         // slide in from the right while opening, slide out to the right while closing
-        px += (int)((1.0 - ease) * UI_NOTIF_SLIDE_MAX);
+        px += (int)((1.0 - ease) * UI_ZPX(UI_NOTIF_SLIDE_MAX));
 
         if (px != n->last_x || py != n->last_y) {        // only move when the target changed
             ui_window_move(n->window, px, py);           // push the new position
@@ -56,7 +56,7 @@ void notif_place_all(UiContext* ctx) {
             n->last_y = py;
         }
         n->slot = from_bottom;                           // record the slot for debug or future use
-        from_bottom += n->win_h + UI_NOTIF_GAP;          // advance the stack cursor
+        from_bottom += n->win_h + UI_ZPX(UI_NOTIF_GAP);          // advance the stack cursor
     }
 }
 
@@ -72,16 +72,16 @@ void notif_emit_close(UiContext* ctx, UiNotification* n) {
 
 // computes the intrinsic size of a notification box
 static void notif_measure(UiContext* ctx, UiNotification* n, int* out_w, int* out_h) {
-    int w = UI_NOTIF_W;                                  // fixed outer width
-    int h = UI_NOTIF_PAD;                                // start with top padding
+    int w = UI_ZPX(UI_NOTIF_W);                                  // fixed outer width
+    int h = UI_ZPX(UI_NOTIF_PAD);                                // start with top padding
 
     float title_h = 0;                                   // vertical space reserved for the title
-    if (n->title && *n->title) title_h = UI_NOTIF_TITLE_FS + 6;  // line box plus gap
+    if (n->title && *n->title) title_h = UI_ZFS(UI_NOTIF_TITLE_FS) + 6;  // line box plus gap
     h += (int)title_h;                                   // add to the running height
 
     // message: count wrapped lines against the inner width
-    int inner = w - 2*UI_NOTIF_PAD;                      // usable width inside the padding
-    if (n->show_close) inner -= UI_NOTIF_CLOSE_SZ + 6;   // reserve room for the close button
+    int inner = w - 2*UI_ZPX(UI_NOTIF_PAD);                      // usable width inside the padding
+    if (n->show_close) inner -= UI_ZPX(UI_NOTIF_CLOSE_SZ) + 6;   // reserve room for the close button
 
     int lines = 0;                                       // wrapped line count
     if (n->message && *n->message) {                     // only when there is body text
@@ -95,14 +95,14 @@ static void notif_measure(UiContext* ctx, UiNotification* n, int* out_w, int* ou
             if (i >= len) break;                         // nothing left to scan
             int ws = i;                                  // first byte of this word
             while (i < len && s[i] != ' ' && s[i] != '\t') i++;  // advance past the word
-            float ww = ui_text_measure_cached(ctx, s + ws, i - ws, UI_NOTIF_BODY_FS);  // word width
-            float sp = cur > 0 ? ui_text_measure_cached(ctx, " ", 1, UI_NOTIF_BODY_FS) : 0;  // space before it
+            float ww = ui_text_measure_cached(ctx, s + ws, i - ws, UI_ZFS(UI_NOTIF_BODY_FS));  // word width
+            float sp = cur > 0 ? ui_text_measure_cached(ctx, " ", 1, UI_ZFS(UI_NOTIF_BODY_FS)) : 0;  // space before it
             if (cur + sp + ww > (float)inner && cur > 0) { lines++; cur = ww; }  // wrap: start new line
             else                                          { cur += sp + ww; }   // append to current line
         }
     }
-    h += lines * UI_NOTIF_LINE_H;                        // add the wrapped block height
-    h += UI_NOTIF_PAD;                                   // bottom padding
+    h += lines * UI_ZPX(UI_NOTIF_LINE_H);                        // add the wrapped block height
+    h += UI_ZPX(UI_NOTIF_PAD);                                   // bottom padding
 
     if (h < 60) h = 60;                                  // enforce a minimum box height
     *out_w = w;                                          // publish the width
@@ -143,9 +143,9 @@ void ui_notification_show(UiContext* ctx, const char* key, const char* title,
     n->work_w = ww; n->work_h = wh;                      // cache the size
 
     // start off-screen to the right so the slide-in is visible from frame 0
-    int final_x   = wx + ww - n->win_w - UI_NOTIF_MARGIN;  // resting position
-    int final_y   = wy + wh - n->win_h - UI_NOTIF_MARGIN;  // bottom-right corner
-    int initial_x = final_x + UI_NOTIF_SLIDE_MAX;          // offset start for the slide
+    int final_x   = wx + ww - n->win_w - UI_ZPX(UI_NOTIF_MARGIN);  // resting position
+    int final_y   = wy + wh - n->win_h - UI_ZPX(UI_NOTIF_MARGIN);  // bottom-right corner
+    int initial_x = final_x + UI_ZPX(UI_NOTIF_SLIDE_MAX);          // offset start for the slide
 
     n->window = ui_window_create_popup(initial_x, final_y, n->win_w, n->win_h,
                                        (n->title && *n->title) ? n->title : "notification");
@@ -191,11 +191,11 @@ void ui_notification_pump(UiContext* ctx) {
                     ui_render_notification(n);           // redraw into its framebuffer
                     break;
                 case UW_EV_MOUSEMOVE: {                  // pointer moved over the popup
-                    int cx = n->win_w - UI_NOTIF_PAD - UI_NOTIF_CLOSE_SZ / 2;  // close center x
-                    int cy = UI_NOTIF_PAD + UI_NOTIF_CLOSE_SZ / 2;             // close center y
+                    int cx = n->win_w - UI_ZPX(UI_NOTIF_PAD) - UI_ZPX(UI_NOTIF_CLOSE_SZ) / 2;  // close center x
+                    int cy = UI_ZPX(UI_NOTIF_PAD) + UI_ZPX(UI_NOTIF_CLOSE_SZ) / 2;             // close center y
                     int dx = we.x - cx, dy = we.y - cy;  // offset from the close center
                     bool over = n->show_close &&         // is the pointer over the close glyph?
-                                (dx*dx + dy*dy) < (UI_NOTIF_CLOSE_SZ * UI_NOTIF_CLOSE_SZ / 4);
+                                (dx*dx + dy*dy) < (UI_ZPX(UI_NOTIF_CLOSE_SZ) * UI_ZPX(UI_NOTIF_CLOSE_SZ) / 4);
                     if (over != n->hover_close) {        // hover state changed
                         n->hover_close = over;           // store the new flag
                         ui_render_notification(n);       // repaint to show the highlight

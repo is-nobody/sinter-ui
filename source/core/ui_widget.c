@@ -27,7 +27,7 @@ Widget* ui_widget_alloc(UiContext* ctx) {
     w->justify = JU_START;                                // default justify: pack to start
     w->visible = true;                                    // visible by default
     w->weight = 0;                                        // no flex weight
-    w->gap = UI_GAP;                                      // default child gap
+    w->gap = UI_ZPX(UI_GAP);                                      // default child gap
     w->padding = 0;                                       // no padding
     w->child_cap = 0; w->children = NULL;                 // no child storage yet
     w->key_str = NULL;                                    // no user key

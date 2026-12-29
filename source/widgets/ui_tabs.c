@@ -27,7 +27,7 @@ static Str tabs_arena_dup(UiContext* ctx, const char* s, int n) {
 // preferred width of a single tab label
 static int tabs_label_width(UiContext* ctx, TabItem* tab) {
     if (!tab->label.ptr || tab->label.len <= 0) return 0;    // empty label: zero width
-    float w = ui_text_measure_cached(ctx, tab->label.ptr, tab->label.len, UI_FS_BODY);  // measure at body size
+    float w = ui_text_measure_cached(ctx, tab->label.ptr, tab->label.len, UI_ZFS(UI_FS_BODY));  // measure at body size
     return (int)ceilf(w);                                    // round up so the pref width is never under-counted
 }
 
@@ -35,10 +35,10 @@ static int tabs_label_width(UiContext* ctx, TabItem* tab) {
 static int tabs_pref_width(UiContext* ctx, Widget* w, int idx) {
     TabItem* t = &w->tabs[idx];                              // the tab in question
     int lw = tabs_label_width(ctx, t);                       // measured label width
-    int pref = lw + UI_TAB_PAD_X + UI_TAB_PAD_R;             // label plus side paddings
-    if (t->closeable) pref += UI_TAB_LABEL_GAP + UI_TAB_CLOSE_SZ;  // reserve the close slot
-    if (pref < UI_TAB_MIN_W) pref = UI_TAB_MIN_W;            // clamp to the minimum tab width
-    if (pref > UI_TAB_MAX_W) pref = UI_TAB_MAX_W;            // clamp to the maximum tab width
+    int pref = lw + UI_ZPX(UI_TAB_PAD_X) + UI_ZPX(UI_TAB_PAD_R);             // label plus side paddings
+    if (t->closeable) pref += UI_ZPX(UI_TAB_LABEL_GAP) + UI_ZPX(UI_TAB_CLOSE_SZ);  // reserve the close slot
+    if (pref < UI_ZPX(UI_TAB_MIN_W)) pref = UI_ZPX(UI_TAB_MIN_W);            // clamp to the minimum tab width
+    if (pref > UI_ZPX(UI_TAB_MAX_W)) pref = UI_ZPX(UI_TAB_MAX_W);            // clamp to the maximum tab width
     return pref;                                             // final intrinsic width
 }
 
@@ -47,10 +47,10 @@ float tabs_natural_width(UiContext* ctx, Widget* w) {
     if (!w) return 0.0f;                                     // null guard
     int n = w->tab_count;                                    // live tab count
     if (n > TABS_MAX) n = TABS_MAX;                          // respect the hard cap
-    int total = UI_TAB_STRIP_PAD_X * 2;                      // start with left and right padding
+    int total = UI_ZPX(UI_TAB_STRIP_PAD_X) * 2;                      // start with left and right padding
     for (int i = 0; i < n; i++) total += tabs_pref_width(ctx, w, i);  // sum every tab's pref
-    if (n > 1) total += (n - 1) * UI_TAB_GAP;                // add the gaps between tabs
-    if (w->tab_show_add) total += UI_TAB_GAP + UI_TAB_ADD_SZ;  // reserve the "+" button slot
+    if (n > 1) total += (n - 1) * UI_ZPX(UI_TAB_GAP);                // add the gaps between tabs
+    if (w->tab_show_add) total += UI_ZPX(UI_TAB_GAP) + UI_ZPX(UI_TAB_ADD_SZ);  // reserve the "+" button slot
     return (float)total;                                     // hand back the natural width
 }
 
@@ -63,27 +63,27 @@ static int tabs_fit(UiContext* ctx, Widget* w, int wx, int ww, int* out) {
         out[i] = tabs_pref_width(ctx, w, i);                 // seed each slot with its pref
         sum += out[i];                                       // accumulate the total
     }
-    int tab_gaps    = (n > 1) ? (n - 1) * UI_TAB_GAP : 0;    // space eaten by inter-tab gaps
-    int add_reserve = w->tab_show_add ? (UI_TAB_GAP + UI_TAB_ADD_SZ) : 0;  // space for the "+" button
-    int avail = ww - tab_gaps - add_reserve - (UI_TAB_STRIP_PAD_X * 2); // usable width for the tabs
+    int tab_gaps    = (n > 1) ? (n - 1) * UI_ZPX(UI_TAB_GAP) : 0;    // space eaten by inter-tab gaps
+    int add_reserve = w->tab_show_add ? (UI_ZPX(UI_TAB_GAP) + UI_ZPX(UI_TAB_ADD_SZ)) : 0;  // space for the "+" button
+    int avail = ww - tab_gaps - add_reserve - (UI_ZPX(UI_TAB_STRIP_PAD_X) * 2); // usable width for the tabs
     if (avail < 1) avail = 1;                                // guard against a degenerate strip
 
     if (sum > avail) {                                       // strip overflows: shrink the tabs
-        int min_total = n * UI_TAB_MIN_W;                    // every tab at its minimum width
+        int min_total = n * UI_ZPX(UI_TAB_MIN_W);                    // every tab at its minimum width
         if (min_total <= avail) {                            // shrink fits: scale proportionally
             float scale = (float)avail / (float)sum;         // uniform scale factor
             for (int i = 0; i < n; i++) {
                 int s = (int)(out[i] * scale);               // scaled width
-                if (s < UI_TAB_MIN_W) s = UI_TAB_MIN_W;      // never go below the minimum
+                if (s < UI_ZPX(UI_TAB_MIN_W)) s = UI_ZPX(UI_TAB_MIN_W);      // never go below the minimum
                 out[i] = s;                                  // publish the fitted width
             }
         } else {
-            for (int i = 0; i < n; i++) out[i] = UI_TAB_MIN_W;  // even shrinking doesn't fit: clamp all
+            for (int i = 0; i < n; i++) out[i] = UI_ZPX(UI_TAB_MIN_W);  // even shrinking doesn't fit: clamp all
         }
     }
 
     int cx = wx;                                             // running x cursor
-    for (int i = 0; i < n; i++) cx += out[i] + UI_TAB_GAP;   // advance past each tab and its gap
+    for (int i = 0; i < n; i++) cx += out[i] + UI_ZPX(UI_TAB_GAP);   // advance past each tab and its gap
     return cx;                                               // x after the last slot
 }
 
@@ -117,13 +117,13 @@ static int tabs_layout(UiContext* ctx, Widget* w, int wx, int ww,
     tabs_fit(ctx, w, wx, ww, prefs);                         // resolve fitted widths
 
     // assign slots
-    int cx = wx + UI_TAB_STRIP_PAD_X;                        // running x cursor
+    int cx = wx + UI_ZPX(UI_TAB_STRIP_PAD_X);                        // running x cursor
     for (int i = 0; i < n; i++) {                            // one slot per position
         int ti = perm[i];                                    // the tab drawn in this slot
         out_slot_tab[i] = ti;                                // publish the tab index
         out_slot_x[i]   = cx;                                // slot left edge
         out_slot_w[i]   = prefs[ti];                         // slot width follows the tab's fitted width
-        cx += prefs[ti] + UI_TAB_GAP;                        // advance past the slot and its gap
+        cx += prefs[ti] + UI_ZPX(UI_TAB_GAP);                        // advance past the slot and its gap
     }
     return cx;                                               // x after the last slot
 }
@@ -155,7 +155,7 @@ void tabs_target_positions(UiContext* ctx, Widget* w,
 static int tabs_slot_at(UiContext* ctx, Widget* w, int wx, int wy, int ww,
                         int mx, int my) {
     if (mx < wx || mx >= wx + ww) return -1;                 // outside on x
-    if (my < wy || my >= wy + UI_TABS_H) return -1;          // outside on y
+    if (my < wy || my >= wy + UI_ZPX(UI_TABS_H)) return -1;          // outside on y
     int n = w->tab_count;                                    // live tab count
     if (n > TABS_MAX) n = TABS_MAX;                          // respect the hard cap
     int slot_tab[TABS_MAX], slot_x[TABS_MAX], slot_w[TABS_MAX];  // slot layout scratch
@@ -202,11 +202,11 @@ static bool tabs_close_hit(UiContext* ctx, Widget* w, int wx, int wy, int ww,
 
     int tx = slot_x[slot];                                   // slot left edge
     int tw = slot_w[slot];                                   // slot width
-    int cb_x = tx + tw - UI_TAB_CLOSE_SZ - UI_TAB_PAD_R;     // close button left edge
-    int tab_h = UI_TABS_H - UI_TAB_TOP_PAD - UI_TAB_BOTTOM_PAD;
-    int cb_y = wy + UI_TAB_TOP_PAD + (tab_h - UI_TAB_CLOSE_SZ) / 2;
-    return mx >= cb_x && mx < cb_x + UI_TAB_CLOSE_SZ &&      // inside on x
-           my >= cb_y && my < cb_y + UI_TAB_CLOSE_SZ;        // and on y
+    int cb_x = tx + tw - UI_ZPX(UI_TAB_CLOSE_SZ) - UI_ZPX(UI_TAB_PAD_R);     // close button left edge
+    int tab_h = UI_ZPX(UI_TABS_H) - UI_ZPX(UI_TAB_TOP_PAD) - UI_ZPX(UI_TAB_BOTTOM_PAD);
+    int cb_y = wy + UI_ZPX(UI_TAB_TOP_PAD) + (tab_h - UI_ZPX(UI_TAB_CLOSE_SZ)) / 2;
+    return mx >= cb_x && mx < cb_x + UI_ZPX(UI_TAB_CLOSE_SZ) &&      // inside on x
+           my >= cb_y && my < cb_y + UI_ZPX(UI_TAB_CLOSE_SZ);        // and on y
 }
 
 // true when (mx, my) is on the "+" button
@@ -217,9 +217,9 @@ static bool tabs_add_hit(UiContext* ctx, Widget* w, int wx, int wy, int ww,
     if (n > TABS_MAX) n = TABS_MAX;                              // respect the hard cap
     int slot_tab[TABS_MAX], slot_x[TABS_MAX], slot_w[TABS_MAX];  // slot layout scratch
     int end_x = tabs_layout(ctx, w, wx, ww, slot_tab, slot_x, slot_w);  // x after the last tab
-    int ay = wy + (UI_TABS_H - UI_TAB_ADD_SZ) / 2;               // screen-space top of the button
-    return mx >= end_x && mx < end_x + UI_TAB_ADD_SZ &&          // inside on x
-           my >= ay && my < ay + UI_TAB_ADD_SZ;                  // and on y
+    int ay = wy + (UI_ZPX(UI_TABS_H) - UI_ZPX(UI_TAB_ADD_SZ)) / 2;               // screen-space top of the button
+    return mx >= end_x && mx < end_x + UI_ZPX(UI_TAB_ADD_SZ) &&          // inside on x
+           my >= ay && my < ay + UI_ZPX(UI_TAB_ADD_SZ);                  // and on y
 }
 
 // target slot for the tab being dragged, given a pointer x
@@ -233,14 +233,14 @@ static int tabs_drag_target(UiContext* ctx, Widget* w, int wx, int ww, int mx) {
     int prefs[TABS_MAX];                                         // fitted pixel width per tab
     tabs_fit(ctx, w, wx, ww, prefs);                             // resolve fitted widths
 
-    int cx = wx + UI_TAB_STRIP_PAD_X;                            // running x cursor
+    int cx = wx + UI_ZPX(UI_TAB_STRIP_PAD_X);                            // running x cursor
     int count = 0;                                               // slots the pointer has passed
     for (int i = 0; i < n; i++) {                                // one check per tab
         if (i != from) {                                         // skip the dragged tab itself
             int mid = cx + prefs[i] / 2;                         // midpoint of this tab
             if (mx > mid) count++;                               // pointer past the midpoint: advance
         }
-        cx += prefs[i] + UI_TAB_GAP;                             // advance the cursor
+        cx += prefs[i] + UI_ZPX(UI_TAB_GAP);                             // advance the cursor
     }
     if (count > n - 1) count = n - 1;                            // clamp high
     if (count < 0) count = 0;                                    // clamp low
@@ -344,7 +344,7 @@ bool tabs_handle_mousemove(UiContext* ctx, Widget* w, int x, int y) {
         w->tab_reorder) {                                    // reorder enabled and a real tab press
         int dx = x - w->tab_drag_start_x;                    // horizontal displacement
         if (dx < 0) dx = -dx;                                // absolute value
-        if (dx > UI_TAB_DRAG_THRESH) {                       // past the drag threshold
+        if (dx > UI_ZPX(UI_TAB_DRAG_THRESH)) {                       // past the drag threshold
             w->tab_drag_idx    = w->tab_press_idx;           // promote the press to a drag
             w->tab_drag_target = w->tab_press_idx;           // start at the current slot
             w->tab_drag_cur_x  = x;                          // seed the current pointer x
@@ -533,8 +533,8 @@ static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
     else if (active)  bg = UI_C_TAB_BG_ACT;                      // active tab: filled
     else if (hovered) bg = UI_C_TAB_BG_HOV;                      // hovered tab: lighter fill
     else              bg = UI_C_TAB_BG;                          // idle tab: default fill
-    int tab_h = UI_TABS_H - UI_TAB_TOP_PAD - UI_TAB_BOTTOM_PAD;
-    ui_painter_fill_round(tx, ty + UI_TAB_TOP_PAD, tw, tab_h, UI_TAB_RADIUS, bg);  // rounded tab body
+    int tab_h = UI_ZPX(UI_TABS_H) - UI_ZPX(UI_TAB_TOP_PAD) - UI_ZPX(UI_TAB_BOTTOM_PAD);
+    ui_painter_fill_round(tx, ty + UI_ZPX(UI_TAB_TOP_PAD), tw, tab_h, UI_ZPX(UI_TAB_RADIUS), bg);  // rounded tab body
 
     // foreground priority mirrors the background
     uint32_t fg;                                                 // resolved foreground color
@@ -545,24 +545,24 @@ static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
     // label rect: reserve the close slot only when the close button is drawn
     int label_max_w;                                             // usable width for the label
     if (close_visible)
-        label_max_w = tw - UI_TAB_PAD_X - UI_TAB_PAD_R
-                         - UI_TAB_LABEL_GAP - UI_TAB_CLOSE_SZ;   // close slot is reserved
+        label_max_w = tw - UI_ZPX(UI_TAB_PAD_X) - UI_ZPX(UI_TAB_PAD_R)
+                         - UI_ZPX(UI_TAB_LABEL_GAP) - UI_ZPX(UI_TAB_CLOSE_SZ);   // close slot is reserved
     else
-        label_max_w = tw - UI_TAB_PAD_X - UI_TAB_PAD_R;          // idle: label gets the extra room
+        label_max_w = tw - UI_ZPX(UI_TAB_PAD_X) - UI_ZPX(UI_TAB_PAD_R);          // idle: label gets the extra room
     if (label_max_w < 4) label_max_w = 4;                        // never shrink below 4px
 
-    int label_x = tx + UI_TAB_PAD_X;                             // label left edge
+    int label_x = tx + UI_ZPX(UI_TAB_PAD_X);                             // label left edge
 
     if (t->label.ptr && t->label.len > 0 && ctx->font) {         // draw only when there is text
-        float full_w = ui_text_measure_cached(ctx, t->label.ptr, t->label.len, UI_FS_BODY);  // full label width
-        float base = ty + UI_TAB_TOP_PAD + (tab_h + UI_FS_BODY * 0.7f) * 0.5f;  // vertically centered baseline
+        float full_w = ui_text_measure_cached(ctx, t->label.ptr, t->label.len, UI_ZFS(UI_FS_BODY));  // full label width
+        float base = ty + UI_ZPX(UI_TAB_TOP_PAD) + (tab_h + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;  // vertically centered baseline
 
         if (full_w <= (float)label_max_w + 0.5f) {               // whole label fits
             ui_draw_text_at(ctx, (float)label_x, base,
-                            t->label.ptr, t->label.len, UI_FS_BODY, fg);
+                            t->label.ptr, t->label.len, UI_ZFS(UI_FS_BODY), fg);
         } else {                                                 // need to truncate with "..."
             const char ell[] = "...";                            // ellipsis marker
-            float ell_w = ui_text_measure_cached(ctx, ell, 3, UI_FS_BODY);  // ellipsis width
+            float ell_w = ui_text_measure_cached(ctx, ell, 3, UI_ZFS(UI_FS_BODY));  // ellipsis width
             if ((float)label_max_w > ell_w) {                    // room for at least "..."
                 float budget = (float)label_max_w - ell_w;       // width left for the prefix
                 int cut = 0;                                     // byte length of the kept prefix
@@ -570,7 +570,7 @@ static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
                 int i = 0;                                       // byte cursor
                 while (i < t->label.len) {                       // grow the prefix one codepoint at a time
                     int next = ui_utf8_next(t->label.ptr, i, t->label.len);  // advance one codepoint
-                    float w2 = ui_text_measure_cached(ctx, t->label.ptr, next, UI_FS_BODY);  // prefix width
+                    float w2 = ui_text_measure_cached(ctx, t->label.ptr, next, UI_ZFS(UI_FS_BODY));  // prefix width
                     if (w2 > budget) break;                      // this codepoint would overflow
                     i = next;                                    // keep it
                     cut = i;                                     // remember the byte length
@@ -578,9 +578,9 @@ static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
                 }
                 if (cut > 0) {                                   // some prefix survived
                     ui_draw_text_at(ctx, (float)label_x, base,
-                                    t->label.ptr, cut, UI_FS_BODY, fg);  // draw the prefix
+                                    t->label.ptr, cut, UI_ZFS(UI_FS_BODY), fg);  // draw the prefix
                     ui_draw_text_at(ctx, (float)label_x + cut_w, base,
-                                    ell, 3, UI_FS_BODY, fg);     // then the ellipsis
+                                    ell, 3, UI_ZFS(UI_FS_BODY), fg);     // then the ellipsis
                 }
             }
         }
@@ -589,27 +589,27 @@ static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
     if (!close_visible) return;                                  // nothing else to draw
 
     // close chip: optional hover background, then the shared 9x9 glyph
-    int cx = tx + tw - UI_TAB_CLOSE_SZ - UI_TAB_PAD_R;           // close button left edge
-    int cy = ty + UI_TAB_TOP_PAD + (tab_h - UI_TAB_CLOSE_SZ) / 2 + 1; // close button top edge
+    int cx = tx + tw - UI_ZPX(UI_TAB_CLOSE_SZ) - UI_ZPX(UI_TAB_PAD_R);           // close button left edge
+    int cy = ty + UI_ZPX(UI_TAB_TOP_PAD) + (tab_h - UI_ZPX(UI_TAB_CLOSE_SZ)) / 2 + 1; // close button top edge
 
     if (close_hov)                                               // pointer over the glyph
-        ui_painter_fill_round(cx, cy, UI_TAB_CLOSE_SZ, UI_TAB_CLOSE_SZ,
-                              UI_TAB_CLOSE_SZ / 2, UI_C_TAB_CLOSE_BG);  // round hover chip
+        ui_painter_fill_round(cx, cy, UI_ZPX(UI_TAB_CLOSE_SZ), UI_ZPX(UI_TAB_CLOSE_SZ),
+                              UI_ZPX(UI_TAB_CLOSE_SZ) / 2, UI_C_TAB_CLOSE_BG);  // round hover chip
 
     uint32_t close_fg = close_hov ? UI_C_TAB_CLOSE_HOV : UI_C_TAB_CLOSE;  // glyph color by state
-    blit_close_x_shared(cx + (UI_TAB_CLOSE_SZ - 9) / 2,          // centered 9x9 close glyph
-                        cy + (UI_TAB_CLOSE_SZ - 9 + 1) / 2,
+    blit_close_x_shared(cx + (UI_ZPX(UI_TAB_CLOSE_SZ) - 9) / 2,          // centered 9x9 close glyph
+                        cy + (UI_ZPX(UI_TAB_CLOSE_SZ) - 9 + 1) / 2,
                         close_fg);
 }
 
 // draws the "+" button at (ax, ay)
 static void tabs_draw_add(Widget* w, int ax, int ay) {
     if (w->tab_add_hover)                                        // pointer over the button
-        ui_painter_fill_round(ax, ay, UI_TAB_ADD_SZ, UI_TAB_ADD_SZ,
-                              UI_TAB_RADIUS, UI_C_TAB_BG_HOV);   // soft hover chip
+        ui_painter_fill_round(ax, ay, UI_ZPX(UI_TAB_ADD_SZ), UI_ZPX(UI_TAB_ADD_SZ),
+                              UI_ZPX(UI_TAB_RADIUS), UI_C_TAB_BG_HOV);   // soft hover chip
 
-    int gx = ax + UI_TAB_ADD_SZ / 2;                             // glyph center x
-    int gy = ay + UI_TAB_ADD_SZ / 2;                             // glyph center y
+    int gx = ax + UI_ZPX(UI_TAB_ADD_SZ) / 2;                             // glyph center x
+    int gy = ay + UI_ZPX(UI_TAB_ADD_SZ) / 2;                             // glyph center y
     uint32_t fg = w->tab_add_hover ? UI_C_TAB_FG_HOV : UI_C_TAB_FG;  // glyph color by state
     ui_painter_fill_rect(gx - 5, gy,     10, 1, fg);             // horizontal bar
     ui_painter_fill_rect(gx,     gy - 5,  1, 10, fg);            // vertical bar
@@ -621,8 +621,8 @@ void tabs_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
     if (ww <= 0) return;                                         // degenerate strip: nothing to draw
 
     // strip background with a subtle 1px outline
-    ui_painter_fill_rect(x, y, ww, UI_TABS_H, UI_C_TABS_BG);
-    ui_painter_stroke_rect(x, y, ww, UI_TABS_H, UI_C_BORDER);
+    ui_painter_fill_rect(x, y, ww, UI_ZPX(UI_TABS_H), UI_C_TABS_BG);
+    ui_painter_stroke_rect(x, y, ww, UI_ZPX(UI_TABS_H), UI_C_BORDER);
 
     int n = w->tab_count;                                        // live tab count
     if (n > TABS_MAX) n = TABS_MAX;                              // respect the hard cap
@@ -678,7 +678,7 @@ void tabs_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
 
     // "+" button after the last tab
     if (w->tab_show_add) {                                       // feature enabled
-        int ay = y + (UI_TABS_H - UI_TAB_ADD_SZ) / 2;            // vertically centered
+        int ay = y + (UI_ZPX(UI_TABS_H) - UI_ZPX(UI_TAB_ADD_SZ)) / 2;            // vertically centered
         tabs_draw_add(w, end_x, ay);                             // draw it at the end of the strip
     }
 

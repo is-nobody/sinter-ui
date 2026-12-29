@@ -94,6 +94,7 @@ set(SINTERUI_SOURCES
     source/core/ui_build.c
     source/core/ui_runtime.c
     source/core/ui_metrics.c
+    source/core/ui_zoom.c
 
     source/widgets/ui_input.c
     source/widgets/ui_dialog.c

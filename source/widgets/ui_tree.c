@@ -96,8 +96,8 @@ void tree_build_nodes(UiContext* ctx, Widget* w, Table* arr) {
 
 // row index for a local y offset, or -1 when outside the row range
 static int tree_row_at(Widget* w, int local_y) {
-    if (local_y < UI_TREE_PAD) return -1;              // above the first row
-    int idx = (local_y - UI_TREE_PAD) / UI_TREE_ROW_H;
+    if (local_y < UI_ZPX(UI_TREE_PAD)) return -1;              // above the first row
+    int idx = (local_y - UI_ZPX(UI_TREE_PAD)) / UI_ZPX(UI_TREE_ROW_H);
     if (idx < 0 || idx >= w->tree_node_count) return -1;
     return idx;
 }
@@ -132,9 +132,9 @@ bool tree_hover_after_scroll(UiContext* ctx, Widget* w, int px, int py,
     // row under the pointer using the current, already-scrolled geometry
     int row = -1;
     if (px >= (int)w->x && px < (int)w->x + (int)w->w) {
-        int local_y = py - (int)w->y - UI_TREE_PAD;     // skip the inner top pad
+        int local_y = py - (int)w->y - UI_ZPX(UI_TREE_PAD);     // skip the inner top pad
         if (local_y >= 0) {
-            row = local_y / UI_TREE_ROW_H;
+            row = local_y / UI_ZPX(UI_TREE_ROW_H);
             if (row >= w->tree_node_count) row = -1;    // below the last row
         }
     }
@@ -187,11 +187,11 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
     if (ww <= 0 || hh <= 0) return;
 
     // panel background with a subtle border
-    ui_painter_fill_round(x, y, ww, hh, UI_RADIUS, UI_C_PANEL);
-    ui_painter_stroke_round(x, y, ww, hh, UI_RADIUS, UI_C_BORDER);
+    ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_PANEL);
+    ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER);
     if (w->tree_node_count == 0) return;                            // nothing to draw
 
-    int pad     = UI_TREE_PAD;                                       // inner padding of the row area
+    int pad     = UI_ZPX(UI_TREE_PAD);                                       // inner padding of the row area
     int inner_x = x + pad;                                           // left edge of the row area
     int inner_w = ww - pad * 2;                                      // row area width
     int inner_y = y + pad;                                           // top edge of the first row
@@ -202,16 +202,16 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
     // guides pass: draw every indent guide first so row highlights paint over them
     for (int i = 0; i < w->tree_node_count; i++) {
         TreeNode* n = &w->tree_nodes[i];
-        int ry = inner_y + i * UI_TREE_ROW_H;
+        int ry = inner_y + i * UI_ZPX(UI_TREE_ROW_H);
         for (int d = 0; d < n->depth; d++) {                         // one guide per ancestor depth
-            int gx = inner_x + UI_TREE_INNER_PAD + d * w->tree_indent + 4;  // align with chevron center (old place)
+            int gx = inner_x + UI_ZPX(UI_TREE_INNER_PAD) + d * w->tree_indent + 4;  // align with chevron center (old place)
             int gy = ry;
-            int gh = UI_TREE_ROW_H;
+            int gh = UI_ZPX(UI_TREE_ROW_H);
             // first child of a parent: extend the guide up to reach the parent's disclosure
             if (i > 0 && w->tree_nodes[i-1].depth <= d) {
                 int gap = 10;
-                gy -= (UI_TREE_ROW_H / 2 - gap);
-                gh += (UI_TREE_ROW_H / 2 - gap);
+                gy -= (UI_ZPX(UI_TREE_ROW_H) / 2 - gap);
+                gh += (UI_ZPX(UI_TREE_ROW_H) / 2 - gap);
             }
             ui_painter_fill_rect(gx, gy, 1, gh, UI_C_TREE_GUIDE);    // 1px vertical guide
         }
@@ -220,9 +220,9 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
     // highlight + content pass
     for (int i = 0; i < w->tree_node_count; i++) {
         TreeNode* n = &w->tree_nodes[i];
-        int ry = inner_y + i * UI_TREE_ROW_H;
+        int ry = inner_y + i * UI_ZPX(UI_TREE_ROW_H);
 
-        int indent_x = inner_x + UI_TREE_INNER_PAD + n->depth * w->tree_indent;
+        int indent_x = inner_x + UI_ZPX(UI_TREE_INNER_PAD) + n->depth * w->tree_indent;
 
         // rounded selection / hover / press highlight, inset from the row edges
         bool selected = (w->tree_selected.len > 0) &&
@@ -235,37 +235,37 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
 
         if (bg) {
             // move the selection box further right for parents so it doesn't touch the arrow
-            int hl_x = indent_x + (n->has_children ? UI_TREE_DISC_W - 2 : 2);
+            int hl_x = indent_x + (n->has_children ? UI_ZPX(UI_TREE_DISC_W) - 2 : 2);
             int hl_w = inner_x + inner_w - 2 - hl_x;
             if (hl_w > 0)
                 ui_painter_fill_round(hl_x, ry + 1, hl_w,
-                                      UI_TREE_ROW_H - 2, UI_TREE_SEL_RADIUS, bg);
+                                      UI_ZPX(UI_TREE_ROW_H) - 2, UI_ZPX(UI_TREE_SEL_RADIUS), bg);
         }
 
         // disclosure triangle at the row's indent slot
         if (n->has_children)
-            tree_draw_disclosure(indent_x + 4, ry + UI_TREE_ROW_H / 2,
+            tree_draw_disclosure(indent_x + 4, ry + UI_ZPX(UI_TREE_ROW_H) / 2,
                                  n->expanded, UI_C_TREE_CHEVRON);
 
         // label starting right of the disclosure slot
-        int text_offset = UI_TREE_DISC_W + (n->has_children ? (UI_TREE_DISC_W - 4) : 0);
+        int text_offset = UI_ZPX(UI_TREE_DISC_W) + (n->has_children ? (UI_ZPX(UI_TREE_DISC_W) - 4) : 0);
         float lx   = (float)(indent_x + text_offset);
-        float base = ry + (UI_TREE_ROW_H + UI_FS_BODY * 0.7f) * 0.5f;
+        float base = ry + (UI_ZPX(UI_TREE_ROW_H) + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;
         
         if (n->label.ptr && n->label.len > 0 && ctx->font) {
             uint32_t fg = selected ? UI_C_TREE_SEL_FG : UI_C_FG;      // brighter text when selected
             int label_max_w = (inner_x + inner_w - 2) - (int)lx;     // available width before the right edge
             
             if (label_max_w > 0) {
-                float full_w = ui_text_measure_cached(ctx, n->label.ptr, n->label.len, UI_FS_BODY);
+                float full_w = ui_text_measure_cached(ctx, n->label.ptr, n->label.len, UI_ZFS(UI_FS_BODY));
                 
                 if (full_w <= (float)label_max_w + 0.5f) {
                     // whole label fits
-                    ui_draw_text_at(ctx, lx, base, n->label.ptr, n->label.len, UI_FS_BODY, fg);
+                    ui_draw_text_at(ctx, lx, base, n->label.ptr, n->label.len, UI_ZFS(UI_FS_BODY), fg);
                 } else {
                     // truncate with "..." like Chrome
                     const char ell[] = "...";
-                    float ell_w = ui_text_measure_cached(ctx, ell, 3, UI_FS_BODY);
+                    float ell_w = ui_text_measure_cached(ctx, ell, 3, UI_ZFS(UI_FS_BODY));
                     
                     if ((float)label_max_w > ell_w) {
                         float budget = (float)label_max_w - ell_w;   // space left for the prefix
@@ -275,7 +275,7 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
                         
                         while (j < n->label.len) {                   // grow the prefix one codepoint at a time
                             int next = ui_utf8_next(n->label.ptr, j, n->label.len);
-                            float w2 = ui_text_measure_cached(ctx, n->label.ptr, next, UI_FS_BODY);
+                            float w2 = ui_text_measure_cached(ctx, n->label.ptr, next, UI_ZFS(UI_FS_BODY));
                             if (w2 > budget) break;                  // this codepoint would overflow
                             j = next;
                             cut = j;
@@ -283,10 +283,10 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
                         }
                         
                         if (cut > 0) {                               // some prefix survived
-                            ui_draw_text_at(ctx, lx, base, n->label.ptr, cut, UI_FS_BODY, fg);
-                            ui_draw_text_at(ctx, lx + cut_w, base, ell, 3, UI_FS_BODY, fg);
+                            ui_draw_text_at(ctx, lx, base, n->label.ptr, cut, UI_ZFS(UI_FS_BODY), fg);
+                            ui_draw_text_at(ctx, lx + cut_w, base, ell, 3, UI_ZFS(UI_FS_BODY), fg);
                         } else if ((float)label_max_w >= ell_w) {    // first char too wide, but ellipsis fits
-                            ui_draw_text_at(ctx, lx, base, ell, 3, UI_FS_BODY, fg);
+                            ui_draw_text_at(ctx, lx, base, ell, 3, UI_ZFS(UI_FS_BODY), fg);
                         }
                     }
                 }

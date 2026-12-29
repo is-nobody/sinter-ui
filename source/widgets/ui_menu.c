@@ -79,14 +79,14 @@ void menu_items_free(UiMenuItem* items, int count) {
 int menu_label_width(UiContext* ctx, const char* label) {
     if (!label || !*label) return 0;
     return (int)ui_text_measure_cached(ctx, label,
-                                       (int)strlen(label), UI_FS_BODY);
+                                       (int)strlen(label), UI_ZFS(UI_FS_BODY));
 }
 
 // minimum row width: label + shortcut + optional submenu arrow
 int menu_item_row_width(UiContext* ctx, UiMenuItem* it) {
     int w = menu_label_width(ctx, it->label);
     if (it->shortcut && *it->shortcut)
-        w += UI_MENU_SHORTCUT_GAP + menu_label_width(ctx, it->shortcut);
+        w += UI_ZPX(UI_MENU_SHORTCUT_GAP) + menu_label_width(ctx, it->shortcut);
     if (it->submenu_count > 0)
         w += 20;                                            // room for the right-pointing arrow
     return w;
@@ -99,9 +99,9 @@ int menu_find_hover_item(UiContext* ctx, UiMenuItem* items, int count,
     (void)ctx;
     if (mouse_x < dx || mouse_x >= dx + dw) return -1;
     if (mouse_y < dy || mouse_y >= dy + dh) return -1;
-    int yy = dy + UI_MENU_DROP_PAD;
+    int yy = dy + UI_ZPX(UI_MENU_DROP_PAD);
     for (int i = 0; i < count; i++) {
-        int h = (items[i].kind == MI_SEPARATOR) ? UI_MENU_SEP_H : UI_MENU_ITEM_H;
+        int h = (items[i].kind == MI_SEPARATOR) ? UI_ZPX(UI_MENU_SEP_H) : UI_ZPX(UI_MENU_ITEM_H);
         if (mouse_y >= yy && mouse_y < yy + h)
             return items[i].kind == MI_SEPARATOR ? -1 : i;
         yy += h;
@@ -120,20 +120,20 @@ int menu_measure_submenu(UiContext* ctx, UiMenuItem* items, int idx,
     UiMenuItem* sub = items[idx].submenu;
     int n = items[idx].submenu_count;
 
-    int y_off = UI_MENU_DROP_PAD;
+    int y_off = UI_ZPX(UI_MENU_DROP_PAD);
     for (int i = 0; i < idx; i++)
-        y_off += (items[i].kind == MI_SEPARATOR) ? UI_MENU_SEP_H : UI_MENU_ITEM_H;
+        y_off += (items[i].kind == MI_SEPARATOR) ? UI_ZPX(UI_MENU_SEP_H) : UI_ZPX(UI_MENU_ITEM_H);
 
     int max_w = 0;
-    int h = UI_MENU_DROP_PAD * 2;
+    int h = UI_ZPX(UI_MENU_DROP_PAD) * 2;
     for (int i = 0; i < n; i++) {
-        if (sub[i].kind == MI_SEPARATOR) { h += UI_MENU_SEP_H; continue; }
+        if (sub[i].kind == MI_SEPARATOR) { h += UI_ZPX(UI_MENU_SEP_H); continue; }
         int w = menu_item_row_width(ctx, &sub[i]);
         if (w > max_w) max_w = w;
-        h += UI_MENU_ITEM_H;
+        h += UI_ZPX(UI_MENU_ITEM_H);
     }
-    int sw = max_w + UI_MENU_ITEM_PAD * 2;
-    if (sw < UI_MENU_DROP_W_MIN) sw = UI_MENU_DROP_W_MIN;
+    int sw = max_w + UI_ZPX(UI_MENU_ITEM_PAD) * 2;
+    if (sw < UI_ZPX(UI_MENU_DROP_W_MIN)) sw = UI_ZPX(UI_MENU_DROP_W_MIN);
 
     int sx = px + pw;
     if (sx + sw > ctx->win_w - 4) { sx = px - sw; if (sx < 4) sx = 4; }
@@ -149,15 +149,15 @@ int menu_measure_submenu(UiContext* ctx, UiMenuItem* items, int idx,
 // measures a free-floating panel; out_w is written, the height is returned
 int menu_measure_panel(UiContext* ctx, UiMenuItem* items, int count, int* out_w) {
     int max_w = 0;
-    int h = UI_MENU_DROP_PAD * 2;
+    int h = UI_ZPX(UI_MENU_DROP_PAD) * 2;
     for (int i = 0; i < count; i++) {
-        if (items[i].kind == MI_SEPARATOR) { h += UI_MENU_SEP_H; continue; }
+        if (items[i].kind == MI_SEPARATOR) { h += UI_ZPX(UI_MENU_SEP_H); continue; }
         int w = menu_item_row_width(ctx, &items[i]);
         if (w > max_w) max_w = w;
-        h += UI_MENU_ITEM_H;
+        h += UI_ZPX(UI_MENU_ITEM_H);
     }
-    *out_w = max_w + UI_MENU_ITEM_PAD * 2;
-    if (*out_w < UI_MENU_DROP_W_MIN) *out_w = UI_MENU_DROP_W_MIN;
+    *out_w = max_w + UI_ZPX(UI_MENU_ITEM_PAD) * 2;
+    if (*out_w < UI_ZPX(UI_MENU_DROP_W_MIN)) *out_w = UI_ZPX(UI_MENU_DROP_W_MIN);
     return h;
 }
 
@@ -172,9 +172,9 @@ void menu_draw_arrow_right(int cx, int cy, uint32_t c) {
 // paints a row highlight at the given alpha; full alpha uses the crisp path
 static void menu_fill_hover(int x, int y, int w, int h, float a) {
     if (a >= 1.0f)
-        ui_painter_fill_round(x, y, w, h, UI_MENU_ROW_RADIUS, UI_C_ACCENT);
+        ui_painter_fill_round(x, y, w, h, UI_ZPX(UI_MENU_ROW_RADIUS), UI_C_ACCENT);
     else
-        ui_layer_draw(NULL, UI_C_ACCENT, x, y, w, h, UI_MENU_ROW_RADIUS,
+        ui_layer_draw(NULL, UI_C_ACCENT, x, y, w, h, UI_ZPX(UI_MENU_ROW_RADIUS),
                       0.0f, 0.0f, 1.0f, 0.0f, a);
 }
 
@@ -197,21 +197,21 @@ void menu_draw_dropdown_panel(UiContext* ctx, UiMenuItem* items, int count,
                               int hover_idx, int open_submenu_idx,
                               UiMenuHoverFade* fade) {
     double now = sinter_ui_monotonic_seconds();   // fades run on the wall clock
-    ui_painter_fill_round(px, py, pw, ph, UI_MENU_DROP_RADIUS, UI_C_MENU_DROP_BG);
-    ui_painter_stroke_round(px, py, pw, ph, UI_MENU_DROP_RADIUS, UI_C_MENU_DROP_BORDER);
+    ui_painter_fill_round(px, py, pw, ph, UI_ZPX(UI_MENU_DROP_RADIUS), UI_C_MENU_DROP_BG);
+    ui_painter_stroke_round(px, py, pw, ph, UI_ZPX(UI_MENU_DROP_RADIUS), UI_C_MENU_DROP_BORDER);
 
-    int y = py + UI_MENU_DROP_PAD;
+    int y = py + UI_ZPX(UI_MENU_DROP_PAD);
     for (int i = 0; i < count; i++) {
         if (items[i].kind == MI_SEPARATOR) {
-            int sep_y = y + UI_MENU_SEP_H / 2;
-            ui_painter_fill_rect(px + UI_MENU_ITEM_PAD, sep_y,
-                                 pw - UI_MENU_ITEM_PAD * 2, 1, UI_C_MENU_SEP);
-            y += UI_MENU_SEP_H;
+            int sep_y = y + UI_ZPX(UI_MENU_SEP_H) / 2;
+            ui_painter_fill_rect(px + UI_ZPX(UI_MENU_ITEM_PAD), sep_y,
+                                 pw - UI_ZPX(UI_MENU_ITEM_PAD) * 2, 1, UI_C_MENU_SEP);
+            y += UI_ZPX(UI_MENU_SEP_H);
             continue;
         }
-        int hx = px + UI_MENU_ITEM_INSET_X, hy = y + UI_MENU_ITEM_INSET_Y;
-        int hw = pw - 2 * UI_MENU_ITEM_INSET_X;
-        int hh = UI_MENU_ITEM_H - 2 * UI_MENU_ITEM_INSET_Y;
+        int hx = px + UI_ZPX(UI_MENU_ITEM_INSET_X), hy = y + UI_ZPX(UI_MENU_ITEM_INSET_Y);
+        int hw = pw - 2 * UI_ZPX(UI_MENU_ITEM_INSET_X);
+        int hh = UI_ZPX(UI_MENU_ITEM_H) - 2 * UI_ZPX(UI_MENU_ITEM_INSET_Y);
         // a row is lit while hovered or while its submenu is open. The path
         // marks every hovered row as "open", leaf rows included, so the lit
         // state is the union of the two and the fade keys off it.
@@ -221,30 +221,30 @@ void menu_draw_dropdown_panel(UiContext* ctx, UiMenuItem* items, int count,
             ui_tween_step(t, lit ? 1.0f : 0.0f, MENU_HOVER_SEC, now);
             if (t->v > 0.0f) menu_fill_hover(hx, hy, hw, hh, t->v);
         } else if (lit)
-            ui_painter_fill_round(hx, hy, hw, hh, UI_MENU_ROW_RADIUS, UI_C_ACCENT);
+            ui_painter_fill_round(hx, hy, hw, hh, UI_ZPX(UI_MENU_ROW_RADIUS), UI_C_ACCENT);
 
         if (items[i].label) {
-            float tx   = (float)(px + UI_MENU_ITEM_PAD);
-            float base = y + (UI_MENU_ITEM_H + UI_FS_BODY * 0.7f) * 0.5f;
+            float tx   = (float)(px + UI_ZPX(UI_MENU_ITEM_PAD));
+            float base = y + (UI_ZPX(UI_MENU_ITEM_H) + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;
             ui_draw_text_at(ctx, tx, base, items[i].label,
-                            (int)strlen(items[i].label), UI_FS_BODY,
+                            (int)strlen(items[i].label), UI_ZFS(UI_FS_BODY),
                             UI_C_MENU_ITEM_FG);
         }
 
-        int right_x = px + pw - UI_MENU_ITEM_PAD;
+        int right_x = px + pw - UI_ZPX(UI_MENU_ITEM_PAD);
         if (items[i].submenu_count > 0) {
-            menu_draw_arrow_right(right_x - 6, y + UI_MENU_ITEM_H / 2, UI_C_FG_DIM);
+            menu_draw_arrow_right(right_x - 6, y + UI_ZPX(UI_MENU_ITEM_H) / 2, UI_C_FG_DIM);
             right_x -= 20;
         }
         if (items[i].shortcut && *items[i].shortcut) {
             int   sw   = menu_label_width(ctx, items[i].shortcut);
             float tx   = (float)(right_x - sw);
-            float base = y + (UI_MENU_ITEM_H + UI_FS_BODY * 0.7f) * 0.5f;
+            float base = y + (UI_ZPX(UI_MENU_ITEM_H) + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;
             ui_draw_text_at(ctx, tx, base, items[i].shortcut,
-                            (int)strlen(items[i].shortcut), UI_FS_BODY,
+                            (int)strlen(items[i].shortcut), UI_ZFS(UI_FS_BODY),
                             UI_C_FG_DIM);
         }
-        y += UI_MENU_ITEM_H;
+        y += UI_ZPX(UI_MENU_ITEM_H);
     }
 }
 
