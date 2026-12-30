@@ -53,6 +53,7 @@ int syn_lang_from_name(const char* name, int len) {
         ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
+    if (ieq(name, len, "java")) return SYN_JAVA;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -1448,6 +1449,195 @@ static void lex_lua(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Java
+static const char* const JAVA_KW[]    = { "assert", "break", "case", "catch", "continue", "default", "do", "else",
+                                          "finally", "for", "goto", "if", "return", "switch", "throw", "try",
+                                          "while", "import", "package" };
+static const char* const JAVA_DECL[]  = { "abstract", "class", "enum", "extends", "final", "implements", "instanceof",
+                                          "interface", "native", "new", "private", "protected", "public", "static",
+                                          "strictfp", "super", "synchronized", "this", "throws", "transient",
+                                          "volatile", "null", "true", "false" };
+static const char* const JAVA_TYPES[] = { "boolean", "byte", "char", "double", "float", "int", "long", "short", "void" };
+static const char* const JAVA_LIB[]   = { "java", "javax" };
+
+// JAVA_NUMBER: hex, binary, decimal with '_' separators, fraction, exponent, and an L/F/D suffix
+static int java_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X' || s[p + 1] == 'b' || s[p + 1] == 'B')) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p < len && s[p] == '.') {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    if (p < len && in_set((unsigned char)s[p], "lLfFdD")) p++;
+    return p;
+}
+
+// JAVA_ESCAPE at a backslash: \n, \", octal \101, or \uXXXX (any number of u's); returns end
+static int java_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    if (s[p] == 'u') {
+        while (p < len && s[p] == 'u') p++;
+        if (p + 4 <= len && is_hex((unsigned char)s[p]) && is_hex((unsigned char)s[p + 1]) &&
+            is_hex((unsigned char)s[p + 2]) && is_hex((unsigned char)s[p + 3]))
+            return p + 4;
+        return p;
+    }
+    if (is_oct((unsigned char)s[p])) {
+        int e = p;
+        for (int k = 0; k < 3 && e < len && is_oct((unsigned char)s[e]); k++) e++;
+        return e;
+    }
+    return p + 1;
+}
+
+// string or char literal; an unclosed one is flagged on its line
+static int lex_java_string(SynRunList* o, const char* s, int len, int start, int quote) {
+    if (unterminated(s, len, start, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int seg = start;
+    int i = start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = java_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, i + 1);
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+// text block body from i up to its closing """. An open one is kept in st->quote ('"') for the next line.
+static int java_text_block(SynRunList* o, const char* s, int len, int i, SynState* st) {
+    int seg = i;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = java_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == '"' && i + 2 < len && s[i + 1] == '"' && s[i + 2] == '"') {
+            emit(o, SK_STR, seg, i + 3);
+            st->quote = 0;
+            return i + 3;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = '"';
+    return len;
+}
+
+static void lex_java(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int declarer = 0;                  // previous word was class/interface/enum: this name is a type
+    if (st->block) {
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    } else if (st->quote == '"') {     // a text block from the line above
+        i = java_text_block(o, s, len, 0, st);
+        if (st->quote) return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) {
+                emit(o, SK_COM, i, len);
+                st->block = 1;
+                return;
+            }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '"' && i + 2 < len && s[i + 1] == '"' && s[i + 2] == '"') {
+            emit(o, SK_STR, i, i + 3);
+            i = java_text_block(o, s, len, i + 3, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            i = lex_java_string(o, s, len, i, ch);
+            continue;
+        }
+        if (ch == '@' && i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // annotation: @Override, @a.B
+            int e = i + 1;
+            while (e < len && (is_word((unsigned char)s[e]) || s[e] == '.')) e++;
+            emit(o, SK_PP, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = java_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            int prop = i > 0 && s[i - 1] == '.';       // obj.name: keywords and types do not apply
+            int was = declarer;
+            int call = is_call(s, len, e);
+            int kind;
+            declarer = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was) kind = SK_TY;
+            else if (IN(w, wn, JAVA_KW)) kind = SK_KW;
+            else if (IN(w, wn, JAVA_DECL)) kind = SK_CONST;
+            else if (IN(w, wn, JAVA_TYPES)) kind = SK_TY;
+            else if (IN(w, wn, JAVA_LIB)) kind = SK_LIB;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes
+            else if (call) kind = SK_FN;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop && ((wn == 5 && memcmp(w, "class", 5) == 0) || (wn == 9 && memcmp(w, "interface", 9) == 0) ||
+                          (wn == 4 && memcmp(w, "enum", 4) == 0)))
+                declarer = 1;
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -1460,6 +1650,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_JS:     lex_js(out, line, len, st);     break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
+        case SYN_JAVA:   lex_java(out, line, len, st);   break;
         default:         break;
     }
     // trailing plain text up to the end of the line
