@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // languages a text area can highlight; SYN_NONE draws plain text
-enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA };
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP };
 
 // token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
 enum {
@@ -35,6 +35,9 @@ typedef struct {
     uint8_t py_flags;               // Python: raw (1) / f-string (2) flags of an open triple-quoted string
     uint8_t lua_long;               // Lua: inside a long comment (1) or long string (2)
     uint8_t lua_level;              // Lua: '=' count of the open long bracket
+    uint8_t cs_str;                 // C#: open multi-line string: 1 verbatim, 2 raw
+    uint8_t cs_interp;              // C#: the open multi-line string is interpolated
+    uint8_t cs_level;               // C#: quote count that closes a raw string
     char    heredoc_tag[SYN_HEREDOC_MAX];
 } SynState;
 

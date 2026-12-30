@@ -54,6 +54,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
+    if (ieq(name, len, "cs") || ieq(name, len, "csharp") || ieq(name, len, "c#")) return SYN_CSHARP;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -1638,6 +1639,264 @@ static void lex_java(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// C#
+static const char* const CS_KW[]    = { "break", "case", "catch", "checked", "continue", "default", "do", "else",
+                                        "finally", "fixed", "for", "foreach", "goto", "if", "lock", "return",
+                                        "switch", "throw", "try", "unchecked", "using", "while", "yield", "await" };
+static const char* const CS_DECL[]  = { "abstract", "as", "async", "base", "class", "const", "delegate", "enum", "event",
+                                        "explicit", "extern", "false", "implicit", "in", "interface", "internal", "is",
+                                        "namespace", "new", "null", "operator", "out", "override", "params", "private",
+                                        "protected", "public", "readonly", "ref", "sealed", "sizeof", "stackalloc",
+                                        "static", "struct", "this", "true", "typeof", "unsafe", "virtual", "volatile" };
+static const char* const CS_TYPES[] = { "bool", "byte", "char", "decimal", "double", "float", "int", "long", "object",
+                                        "sbyte", "short", "string", "uint", "ulong", "ushort", "void" };
+
+// CS_NUMBER: hex, binary, decimal with '_' separators, fraction, exponent, and suffixes (u, l, f, d, m)
+static int cs_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X' || s[p + 1] == 'b' || s[p + 1] == 'B')) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p < len && s[p] == '.' && p + 1 < len && is_dig((unsigned char)s[p + 1])) {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    while (p < len && in_set((unsigned char)s[p], "uUlLfFdDmM")) p++;
+    return p;
+}
+
+// CS_ESCAPE at a backslash: \n, \", \x41 (1 to 4 hex digits), \u0041, \U00000041; returns end
+static int cs_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    int c = (unsigned char)s[p];
+    int want = c == 'u' ? 4 : c == 'U' ? 8 : 0;
+    if (want) {
+        for (int k = 1; k <= want; k++)
+            if (p + k >= len || !is_hex((unsigned char)s[p + k])) return p + 1;
+        return p + 1 + want;
+    }
+    if (c == 'x') {
+        int e = p + 1;
+        for (int k = 0; k < 4 && e < len && is_hex((unsigned char)s[e]); k++) e++;
+        return e;
+    }
+    return p + 1;
+}
+
+// regular "..." or '...' literal; an unclosed one is flagged on its line
+static int lex_cs_quoted(SynRunList* o, const char* s, int len, int start, int quote) {
+    if (unterminated(s, len, start, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int seg = start;
+    int i = start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = cs_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, i + 1);
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+// body of a verbatim (mode 1), raw (mode 2, closed by a run of 'level' quotes) or interpolated
+// ($"...", mode 0) string, from i. Multi-line ones stay open in the st->cs_* fields.
+static int cs_string_body(SynRunList* o, const char* s, int len, int i, int mode, int interp, int level,
+                          SynState* st) {
+    int seg = i;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (mode == 0 && c == '\\' && i + 1 < len) {
+            int e = cs_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (interp && c == '{') {
+            if (i + 1 < len && s[i + 1] == '{') { i += 2; continue; }   // "{{" is a literal brace
+            int e = py_interp_end(s, len, i);
+            if (e > 0) {
+                emit(o, SK_STR, seg, i);
+                emit(o, SK_INTERP, i, e);
+                i = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (c == '"') {
+            if (mode == 1 && i + 1 < len && s[i + 1] == '"') { i += 2; continue; }   // "" is one quote
+            if (mode == 2) {
+                int n = 0;
+                while (i + n < len && s[i + n] == '"') n++;
+                if (n >= level) {
+                    emit(o, SK_STR, seg, i + level);
+                    st->cs_str = 0;
+                    return i + level;
+                }
+                i += n;
+                continue;
+            }
+            emit(o, SK_STR, seg, i + 1);
+            st->cs_str = 0;
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (mode) {
+        st->cs_str = (uint8_t)mode;
+        st->cs_interp = (uint8_t)interp;
+        st->cs_level = (uint8_t)level;
+    }
+    return len;
+}
+
+static void lex_cs(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;      // 1: the next name is a type, 2: a namespace
+    int bol = 1;       // only blanks so far on this line (for #directives)
+    int after_new = 0; // the previous name was "new": a call after it builds a type
+    if (st->block) {
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    } else if (st->cs_str) {           // a verbatim or raw string from the line above
+        i = cs_string_body(o, s, len, 0, st->cs_str, st->cs_interp, st->cs_level, st);
+        if (st->cs_str) return;
+        bol = 0;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) {
+                emit(o, SK_COM, i, len);
+                st->block = 1;
+                return;
+            }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '#' && bol) {        // #region, #if, #pragma ...
+            emit(o, SK_PP, i, len);      // the whole directive line, e.g. "#region Name"
+            return;
+        }
+        if (ch == '@' && i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // @class: a plain name
+            int e = i + 1;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            emit(o, SK_ID, i, e);
+            i = e;
+            bol = 0;
+            continue;
+        }
+        if (ch == '@' || ch == '$') {  // @"", $"", $@"" and @$"": verbatim and/or interpolated
+            int p = i, verb = 0, interp = 0;
+            while (p < len && p < i + 2 && (s[p] == '@' || s[p] == '$')) {
+                if (s[p] == '@') verb = 1;
+                else interp = 1;
+                p++;
+            }
+            if (p > i && p < len && s[p] == '"') {
+                emit(o, SK_STR, i, p + 1);
+                i = cs_string_body(o, s, len, p + 1, verb ? 1 : 0, interp, 0, st);
+                if (st->cs_str) return;
+                bol = 0;
+                continue;
+            }
+        }
+        if (ch == '"' && i + 2 < len && s[i + 1] == '"' && s[i + 2] == '"') {   // raw """ string
+            int n = 0;
+            while (i + n < len && s[i + n] == '"') n++;
+            emit(o, SK_STR, i, i + n);
+            i = cs_string_body(o, s, len, i + n, 2, 0, n, st);
+            if (st->cs_str) return;
+            bol = 0;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            i = lex_cs_quoted(o, s, len, i, ch);
+            bol = 0;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;
+            bol = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = cs_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            bol = 0;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            int prop = i > 0 && s[i - 1] == '.';          // obj.name: keywords and types do not apply
+            int was = decl;
+            int was_new = after_new;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            after_new = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was == 1) kind = SK_TY;              // class, struct, interface, enum names
+            else if (was == 2) kind = SK_LIB;             // namespace names
+            else if (IN(w, wn, CS_KW)) kind = SK_KW;
+            else if (IN(w, wn, CS_DECL)) kind = SK_CONST;
+            else if (IN(w, wn, CS_TYPES)) kind = SK_TY;
+            else if (call) kind = was_new ? SK_TY : SK_FN;   // Run(...) is a method; new Foo(...) builds a type
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // types, Console
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop) {
+                if (wn == 5 && memcmp(w, "class", 5) == 0) decl = 1;
+                else if (wn == 6 && memcmp(w, "struct", 6) == 0) decl = 1;
+                else if (wn == 9 && memcmp(w, "interface", 9) == 0) decl = 1;
+                else if (wn == 4 && memcmp(w, "enum", 4) == 0) decl = 1;
+                else if (wn == 9 && memcmp(w, "namespace", 9) == 0) decl = 2;
+                else if (wn == 3 && memcmp(w, "new", 3) == 0) after_new = 1;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            bol = 0;
+            continue;
+        }
+        if (!is_space(ch)) bol = 0;
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -1651,6 +1910,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
+        case SYN_CSHARP: lex_cs(out, line, len, st);     break;
         default:         break;
     }
     // trailing plain text up to the end of the line
