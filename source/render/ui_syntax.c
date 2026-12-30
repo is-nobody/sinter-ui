@@ -54,6 +54,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "ts") || ieq(name, len, "typescript") || ieq(name, len, "mts") || ieq(name, len, "cts")) return SYN_TS;
     if (ieq(name, len, "r")) return SYN_R;
     if (ieq(name, len, "php")) return SYN_PHP;
+    if (ieq(name, len, "pl") || ieq(name, len, "perl") || ieq(name, len, "pm")) return SYN_PERL;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -3155,6 +3156,316 @@ static void lex_php(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Perl
+static const char* const PL_KW[]    = { "elsif", "else", "unless", "while", "until", "for", "foreach", "do", "last",
+                                        "next", "redo", "return", "goto", "if" };
+static const char* const PL_CONST[] = { "and", "cmp", "eq", "ge", "gt", "le", "lt", "ne", "not", "or", "xor", "x",
+                                        "my", "our", "local", "sub", "package", "use", "no", "require", "BEGIN", "END",
+                                        "defined", "undef", "wantarray", "__PACKAGE__", "__FILE__", "__LINE__" };
+// builtin functions, colored as library calls
+static const char* const PL_LIB[]   = { "abs", "bless", "binmode", "chomp", "chop", "chr", "close", "cos", "delete", "die",
+                                        "each", "eval", "exists", "exit", "exp", "grep", "hex", "index", "int", "join",
+                                        "keys", "lc", "lcfirst", "length", "localtime", "log", "map", "oct", "open", "ord",
+                                        "pop", "print", "printf", "push", "rand", "ref", "reverse", "rindex", "say",
+                                        "scalar", "shift", "sin", "sleep", "sort", "splice", "split", "sprintf", "sqrt",
+                                        "srand", "substr", "system", "time", "uc", "ucfirst", "unshift", "values", "warn",
+                                        "STDIN", "STDOUT", "STDERR" };
+
+// PL_NUMBER: 0x / 0b / 0o literals, decimal with '_', fraction, exponent
+static int pl_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXbBoO")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        return p;
+    }
+    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+        p++;
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    }
+    int e = exp_end(s, len, p);
+    if (e >= 0) p = e;
+    return p;
+}
+
+// a variable or package name: word characters and "::" segments
+static int pl_name_end(const char* s, int len, int i) {
+    int e = i;
+    for (;;) {
+        while (e < len && is_word((unsigned char)s[e])) e++;
+        if (e + 2 < len && s[e] == ':' && s[e + 1] == ':' && is_ident0((unsigned char)s[e + 2])) e += 2;
+        else return e;
+    }
+}
+
+// the body of a quoted literal from 'from'. Interpolating bodies color $name, @name, ${...}, @{...}.
+// A literal still open at the end of the line stays in st->quote ('Q') with its closer and nesting depth.
+static int pl_body(SynRunList* o, const char* s, int len, int seg, int from, int open, int close, int interp,
+                   int depth, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (c == '\\' && k + 1 < len) {
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        if (interp && (c == '$' || c == '@') && k + 1 < len) {
+            if (s[k + 1] == '{') {
+                int e = py_interp_end(s, len, k + 1);
+                if (e > 0) {
+                    emit(o, SK_STR, seg, k);
+                    emit(o, SK_INTERP, k, e);
+                    k = e;
+                    seg = e;
+                    continue;
+                }
+            } else if (is_ident0((unsigned char)s[k + 1]) || (c == '$' && s[k + 1] == ':' && k + 2 < len && s[k + 2] == ':')) {
+                int e = pl_name_end(s, len, k + 1);
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_VAR, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (open != close && c == open) { depth++; k++; continue; }
+        if (close && c == close) {
+            if (depth > 0) { depth--; k++; continue; }
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (close) {
+        st->quote = 'Q';
+        st->pl_open = (uint8_t)open;
+        st->pl_close = (uint8_t)close;
+        st->pl_interp = (uint8_t)interp;
+        st->pl_depth = (uint8_t)depth;
+    }
+    return len;
+}
+
+static void lex_pl(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                      // 1: sub name, 2: package name, 3: module (use/require)
+    if (st->block) {                   // POD: =pod ... =cut
+        emit(o, SK_COM, 0, len);
+        if (len >= 4 && memcmp(s, "=cut", 4) == 0) st->block = 0;
+        return;
+    }
+    if (st->quote == 'D') return;      // after __END__ or __DATA__: not Perl code
+    if (st->heredoc) {
+        int ts = 0;
+        if (st->heredoc_dash) while (ts < len && (s[ts] == ' ' || s[ts] == '\t')) ts++;
+        if (ts + st->heredoc_len <= len && memcmp(s + ts, st->heredoc_tag, st->heredoc_len) == 0 &&
+            ts + st->heredoc_len == len) {
+            emit(o, SK_PP, 0, len);
+            st->heredoc = 0;
+            return;
+        }
+        if (st->pl_now) emit(o, SK_STR, 0, len);
+        else pl_body(o, s, len, 0, 0, 0, 0, 1, 0, st);
+        return;
+    }
+    if (st->quote == 'Q') {            // a quoted literal from the line above
+        i = pl_body(o, s, len, 0, 0, st->pl_open, st->pl_close, st->pl_interp, st->pl_depth, st);
+        if (st->quote) return;
+    } else if (len >= 2 && s[0] == '=' && isalpha((unsigned char)s[1])) {   // POD starts at column 0
+        st->block = 1;
+        emit(o, SK_COM, 0, len);
+        return;
+    } else {
+        int dl = (len >= 8 && memcmp(s, "__DATA__", 8) == 0) ? 8 : (len >= 7 && memcmp(s, "__END__", 7) == 0) ? 7 : 0;
+        if (dl) {                      // __END__ / __DATA__: the rest of the file is data
+            emit(o, SK_PP, 0, dl);
+            st->quote = 'D';
+            return;
+        }
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '#') { emit(o, SK_COM, i, len); return; }
+        if (ch == '"' || ch == '\'' || ch == '`') {
+            int interp = ch != '\'';
+            i = pl_body(o, s, len, i, i + 1, ch, ch, interp, 0, st);
+            if (st->quote) return;
+            st->js_value = 1;
+            continue;
+        }
+        if (ch == '<' && i + 2 < len && s[i + 1] == '<' &&
+            (s[i + 2] == '"' || s[i + 2] == '\'' || s[i + 2] == '~' || (s[i + 2] >= 'A' && s[i + 2] <= 'Z'))) {
+            // heredoc: <<"EOT", <<'EOT', <<~EOT, <<EOT
+            int p = i + 2, dash = 0, q = 0;
+            if (s[p] == '~') { dash = 1; p++; }
+            if (p < len && (s[p] == '"' || s[p] == '\'')) { q = s[p]; p++; }
+            if (p < len && is_ident0((unsigned char)s[p])) {
+                int te = p;
+                while (te < len && is_word((unsigned char)s[te])) te++;
+                int end = te;
+                if (q) end = (te < len && s[te] == q) ? te + 1 : -1;
+                if (end > 0 && te - p < SYN_HEREDOC_MAX) {
+                    emit(o, SK_STR, i, end);
+                    st->heredoc = 1;
+                    st->heredoc_dash = (uint8_t)dash;
+                    st->heredoc_len = (uint8_t)(te - p);
+                    memcpy(st->heredoc_tag, s + p, (size_t)(te - p));
+                    st->pl_now = q == '\'';
+                    i = end;
+                    st->js_value = 1;
+                    continue;
+                }
+            }
+        }
+        if (ch == '/' && !st->js_value) {          // /regex/flags
+            i = pl_body(o, s, len, i, i + 1, '/', '/', 1, 0, st);
+            if (st->quote) return;
+            int e = i;
+            while (e < len && isalpha((unsigned char)s[e])) e++;
+            emit(o, SK_OPT, i, e);
+            i = e;
+            st->js_value = 1;
+            continue;
+        }
+        if (ch == '$' || ch == '@' || (ch == '%' && !st->js_value) || (ch == '&' && !st->js_value)) {
+            int p = i + 1;
+            if (ch == '$' && p < len && s[p] == '#' && p + 1 < len && is_ident0((unsigned char)s[p + 1])) {   // $#array
+                int e = pl_name_end(s, len, p + 1);
+                emit(o, SK_VAR, i, e);
+                i = e;
+                st->js_value = 1;
+                continue;
+            }
+            if (ch == '$' && p < len && s[p] == '{' && p + 1 < len && is_ident0((unsigned char)s[p + 1])) {   // ${name}
+                int e = pl_name_end(s, len, p + 1);
+                if (e < len && s[e] == '}') {
+                    emit(o, SK_VAR, i, e + 1);
+                    i = e + 1;
+                    st->js_value = 1;
+                    continue;
+                }
+            }
+            if (p < len && (is_ident0((unsigned char)s[p]) || (s[p] == ':' && p + 2 < len && s[p + 1] == ':'))) {
+                int e = pl_name_end(s, len, p);
+                if (ch == '&') { emit(o, SK_FN, i, e); }     // &name: a sub call or reference
+                else emit(o, SK_VAR, i, e);
+                i = e;
+                st->js_value = 1;
+                continue;
+            }
+            if (ch == '$' && p < len && is_dig((unsigned char)s[p])) {          // $0, $1, ...
+                int e = p;
+                while (e < len && is_dig((unsigned char)s[e])) e++;
+                emit(o, SK_VAR, i, e);
+                i = e;
+                st->js_value = 1;
+                continue;
+            }
+            if (ch == '$' && p < len && in_set((unsigned char)s[p], "&`'+!@/\\,;.<>0")) {   // $@ $! $/ ...
+                emit(o, SK_VAR, i, p + 1);
+                i = p + 1;
+                st->js_value = 1;
+                continue;
+            }
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            st->js_value = ch == ')' || ch == ']' || ch == '}';
+            decl = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = pl_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            st->js_value = 1;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = pl_name_end(s, len, i);
+            const char* w = s + i;
+            int wn = e - i;
+            int has_pkg = 0;
+            for (int k = 0; k < wn; k++) if (w[k] == ':') { has_pkg = 1; break; }
+            int prop = i >= 2 && s[i - 2] == '-' && s[i - 1] == '>';          // ->method
+            int fat = 0;                                                       // name => value
+            {
+                int j = e;
+                while (j < len && is_space((unsigned char)s[j])) j++;
+                fat = j + 1 < len && s[j] == '=' && s[j + 1] == '>';
+            }
+            // quote-like operators: q qq qw m qr s tr y, followed by a delimiter
+            if (!prop && !fat && wn <= 2 && (wn == 1 || wn == 2) &&
+                ((wn == 1 && strchr("qmsy", w[0])) || (wn == 2 && (memcmp(w, "qq", 2) == 0 || memcmp(w, "qw", 2) == 0 ||
+                                                                   memcmp(w, "qr", 2) == 0 || memcmp(w, "tr", 2) == 0)))) {
+                int j = e;
+                while (j < len && is_space((unsigned char)s[j])) j++;
+                if (j < len && in_set((unsigned char)s[j], "/|!#'\"~^%{[(<:,") && s[j] != ',' && s[j] != ':') {
+                    int op = (unsigned char)s[j];
+                    int cl = rb_closer(op);
+                    int two = (wn == 1 && (w[0] == 's' || w[0] == 'y')) || (wn == 2 && memcmp(w, "tr", 2) == 0);
+                    int interp = !(wn == 1 && (w[0] == 'q' || w[0] == 'y')) && !(wn == 2 && (memcmp(w, "qw", 2) == 0 || memcmp(w, "tr", 2) == 0));
+                    emit(o, SK_KW, i, e);
+                    i = pl_body(o, s, len, e, j + 1, op, cl, interp, 0, st);
+                    if (st->quote) return;
+                    int after = i;                              // end of the first part
+                    if (two) {
+                        int q2 = after, op2 = op, cl2 = cl;
+                        if (op != cl) {                         // s{..}{..}: the second part has its own delimiters
+                            while (q2 < len && is_space((unsigned char)s[q2])) q2++;
+                            if (q2 < len) { op2 = (unsigned char)s[q2]; cl2 = rb_closer(op2); q2++; }
+                        }
+                        i = pl_body(o, s, len, after, q2, op2, cl2, interp, 0, st);
+                        if (st->quote) return;
+                    }
+                    int e2 = i;                                 // regex flags
+                    while (e2 < len && isalpha((unsigned char)s[e2])) e2++;
+                    emit(o, SK_OPT, i, e2);
+                    i = e2;
+                    st->js_value = 1;
+                    continue;
+                }
+            }
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (prop || fat) kind = call ? SK_FN : SK_ID;
+            else if (was == 1) kind = SK_FN;
+            else if (was == 2) kind = SK_TY;
+            else if (was == 3) kind = SK_LIB;
+            else if (has_pkg) kind = call ? SK_FN : SK_LIB;
+            else if (IN(w, wn, PL_KW)) kind = SK_KW;
+            else if (IN(w, wn, PL_CONST)) kind = SK_CONST;
+            else if (IN(w, wn, PL_LIB)) kind = SK_LIB;
+            else if (call) kind = SK_FN;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // class names
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop && !fat) {
+                if (wn == 3 && memcmp(w, "sub", 3) == 0) decl = 1;
+                else if (wn == 7 && memcmp(w, "package", 7) == 0) decl = 2;
+                else if ((wn == 3 && memcmp(w, "use", 3) == 0) || (wn == 2 && memcmp(w, "no", 2) == 0) ||
+                         (wn == 7 && memcmp(w, "require", 7) == 0)) decl = 3;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            st->js_value = !(kind == SK_KW || (kind == SK_CONST && !(wn == 9 && memcmp(w, "wantarray", 9) == 0)));
+            continue;
+        }
+        if (!is_space(ch)) st->js_value = 0;
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -3169,6 +3480,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_TS:     lex_js(out, line, len, st, 1);  break;
         case SYN_R:      lex_r(out, line, len, st);      break;
         case SYN_PHP:    lex_php(out, line, len, st);    break;
+        case SYN_PERL:   lex_pl(out, line, len, st);     break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;

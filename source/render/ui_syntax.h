@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // languages a text area can highlight; SYN_NONE draws plain text
-enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP };
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL };
 
 // token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
 enum {
@@ -44,6 +44,11 @@ typedef struct {
     uint8_t r_level;                // R: dash count of an open raw string
     uint8_t php_html;               // PHP: outside <?php ... ?> (HTML text)
     uint8_t php_now;                // PHP: the open heredoc is a nowdoc (no interpolation)
+    uint8_t pl_open;                // Perl: opener of an open quoted literal
+    uint8_t pl_close;               // Perl: closer of an open quoted literal
+    uint8_t pl_interp;              // Perl: the open literal interpolates
+    uint8_t pl_depth;               // Perl: bracket nesting inside the open literal
+    uint8_t pl_now;                 // Perl: the open heredoc does not interpolate
     char    heredoc_tag[SYN_HEREDOC_MAX];
 } SynState;
 
