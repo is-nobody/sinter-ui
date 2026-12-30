@@ -57,6 +57,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "cs") || ieq(name, len, "csharp") || ieq(name, len, "c#")) return SYN_CSHARP;
     if (ieq(name, len, "go") || ieq(name, len, "golang")) return SYN_GO;
     if (ieq(name, len, "rs") || ieq(name, len, "rust")) return SYN_RUST;
+    if (ieq(name, len, "rb") || ieq(name, len, "ruby")) return SYN_RUBY;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -2350,6 +2351,311 @@ static void lex_rs(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Ruby
+static const char* const RB_KW[]    = { "begin", "break", "case", "do", "else", "elsif", "end", "ensure", "for", "if",
+                                        "in", "next", "redo", "rescue", "retry", "return", "then", "unless", "until",
+                                        "when", "while", "yield" };
+// words that end a value (so a following '/' divides), among the constants above
+static const char* const RB_VALUE[] = { "self", "nil", "true", "false", "__FILE__", "__LINE__", "__dir__" };
+static const char* const RB_CONST[] = { "alias", "and", "class", "def", "defined?", "false", "module", "nil", "not",
+                                        "or", "self", "super", "true", "undef", "__method__", "__FILE__", "__LINE__",
+                                        "__dir__" };
+
+// identifier with an optional ? or ! suffix (foo?, save!), but not "x != y"
+static int rb_ident_end(const char* s, int len, int i) {
+    int e = i;
+    while (e < len && is_word((unsigned char)s[e])) e++;
+    if (e < len && (s[e] == '?' || s[e] == '!') && !(e + 1 < len && s[e + 1] == '=')) e++;
+    return e;
+}
+
+// RB_NUMBER: 0x / 0b / 0o, decimal with '_', a fraction only before a digit, exponent, r/i suffix
+static int rb_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXbBoO")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    if (p < len && (s[p] == 'r' || s[p] == 'i') && !(p + 1 < len && is_word((unsigned char)s[p + 1]))) p++;
+    return p;
+}
+
+// "..." (interpolating), '...' and `...` bodies from 'from'. A string that is still open at the end
+// of the line stays in st->quote, so the next line continues it. Interpolation "#{...}" is colored
+// when it closes on the same line.
+static int rb_str_body(SynRunList* o, const char* s, int len, int seg, int from, int quote, SynState* st) {
+    int interp = quote != '\'';
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (c == '\\' && k + 1 < len && (interp || s[k + 1] == '\\' || s[k + 1] == '\'')) {
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        if (interp && c == '#' && k + 1 < len && s[k + 1] == '{') {
+            int e = py_interp_end(s, len, k);
+            if (e > 0) {
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_INTERP, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = (uint8_t)quote;
+    return len;
+}
+
+// %w[...], %i(...), %q{...}, %r|...| bodies: no escapes or interpolation are colored. 'close' ends it.
+static int rb_pct_body(SynRunList* o, const char* s, int len, int seg, int from, int close, SynState* st) {
+    int k = from;
+    while (k < len) {
+        if (s[k] == '\\' && k + 1 < len) { k += 2; continue; }
+        if (s[k] == close) {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = (uint8_t)close;
+    return len;
+}
+
+// the closing delimiter of a %-literal opener
+static int rb_closer(int open) {
+    switch (open) {
+        case '(': return ')';
+        case '[': return ']';
+        case '{': return '}';
+        case '<': return '>';
+        default:  return open;
+    }
+}
+
+// /.../ regex body on this line: index of the closing '/', or -1 (then '/' is an operator)
+static int rb_regex_close(const char* s, int len, int i) {
+    for (int k = i + 1; k < len; k++) {
+        if (s[k] == '\\' && k + 1 < len) { k++; continue; }
+        if (s[k] == '/') return k;
+    }
+    return -1;
+}
+
+// a heredoc body line, or its terminator (leading blanks are allowed for <<- and <<~)
+static void rb_heredoc_line(SynRunList* o, const char* s, int len, SynState* st) {
+    int ts = 0;
+    if (st->heredoc_dash) while (ts < len && (s[ts] == ' ' || s[ts] == '\t')) ts++;
+    int n = len - ts;
+    if (n > 0 && s[len - 1] == '\r') n--;
+    if (n == st->heredoc_len && memcmp(s + ts, st->heredoc_tag, (size_t)n) == 0) {
+        emit(o, SK_PP, 0, len);
+        st->heredoc = 0;
+        return;
+    }
+    int seg = 0, k = 0;
+    while (k < len) {
+        if (s[k] == '#' && k + 1 < len && s[k + 1] == '{') {
+            int e = py_interp_end(s, len, k);
+            if (e > 0) {
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_INTERP, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+}
+
+static void lex_rb(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                       // 1: def name, 2: class name, 3: module name
+    if (st->block) {                    // inside =begin ... =end
+        emit(o, SK_COM, 0, len);
+        if (len >= 4 && memcmp(s, "=end", 4) == 0) st->block = 0;
+        return;
+    }
+    if (st->heredoc) {                  // a heredoc body line
+        rb_heredoc_line(o, s, len, st);
+        return;
+    }
+    if (st->quote) {                    // a multi-line string or %-literal from the line above
+        int q = st->quote;
+        st->quote = 0;
+        if (q == ')' || q == ']' || q == '}' || q == '>' || q == '|' || q == '!' || q == '^' || q == '/' ||
+            q == '~' || q == ';' || q == ',' || q == '.')
+            i = rb_pct_body(o, s, len, 0, 0, q, st);
+        else
+            i = rb_str_body(o, s, len, 0, 0, q, st);
+        if (st->quote) return;
+        st->js_value = 1;
+    } else if (len >= 6 && memcmp(s, "=begin", 6) == 0 && (len == 6 || is_space((unsigned char)s[6]))) {
+        st->block = 1;
+        emit(o, SK_COM, 0, len);
+        return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '#') { emit(o, SK_COM, i, len); return; }
+        if (ch == '"' || ch == '`' || ch == '\'') {
+            i = rb_str_body(o, s, len, i, i + 1, ch, st);
+            if (st->quote) return;
+            st->js_value = 1;
+            continue;
+        }
+        if (ch == '<' && i + 2 < len && s[i + 1] == '<') {          // heredoc: <<~EOS, <<-EOS, <<EOS, <<~'EOS'
+            int p = i + 2, dash = 0, q = 0;
+            if (s[p] == '~' || s[p] == '-') { dash = 1; p++; }
+            if (p < len && (s[p] == '\'' || s[p] == '"' || s[p] == '`')) { q = s[p]; p++; }
+            if (p < len && is_ident0((unsigned char)s[p]) && (dash || q || (s[p] >= 'A' && s[p] <= 'Z'))) {
+                int te = p;
+                while (te < len && is_word((unsigned char)s[te])) te++;
+                int end = te;
+                if (q) end = (te < len && s[te] == q) ? te + 1 : -1;
+                if (end > 0 && te - p < SYN_HEREDOC_MAX) {
+                    st->heredoc = 1;
+                    st->heredoc_dash = (uint8_t)dash;
+                    st->heredoc_len = (uint8_t)(te - p);
+                    memcpy(st->heredoc_tag, s + p, (size_t)(te - p));
+                    emit(o, SK_STR, i, end);
+                    i = end;
+                    st->js_value = 1;
+                    continue;
+                }
+            }
+        }
+        if (ch == '%' && i + 1 < len) {                             // %w[..] %i(..) %q{..} %(..)
+            int d = -1;
+            if (i + 2 < len && in_set((unsigned char)s[i + 1], "wWiIqQrs") && in_set((unsigned char)s[i + 2], "([{<|!/^~;,.\"'`"))
+                d = i + 2;
+            else if (in_set((unsigned char)s[i + 1], "([{<|!^"))
+                d = i + 1;
+            // a value before '%' means modulo, unless "foo %(x)" (a space before, none after)
+            int literal = !st->js_value || (i > 0 && is_space((unsigned char)s[i - 1]) && !is_space((unsigned char)s[i + 1]));
+            if (d > 0 && literal) {
+                i = rb_pct_body(o, s, len, i, d + 1, rb_closer(s[d]), st);
+                if (st->quote) return;
+                st->js_value = 1;
+                continue;
+            }
+        }
+        if (ch == '/' && !st->js_value) {                           // /regex/flags
+            int close = rb_regex_close(s, len, i);
+            if (close > 0) {
+                emit(o, SK_STR, i, close + 1);
+                int e = close + 1;
+                while (e < len && is_word((unsigned char)s[e])) e++;
+                emit(o, SK_OPT, close + 1, e);
+                i = e;
+                st->js_value = 1;
+                continue;
+            }
+        }
+        if (ch == '@' || ch == '$') {                               // @ivar, @@cvar, $gvar, $1
+            int p = i + 1;
+            if (ch == '@' && p < len && s[p] == '@') p++;
+            if (p < len && is_ident0((unsigned char)s[p])) {
+                int e = p;
+                while (e < len && is_word((unsigned char)s[e])) e++;
+                emit(o, SK_VAR, i, e);
+                i = e;
+                st->js_value = 1;
+                continue;
+            }
+            if (ch == '$' && p < len && in_set((unsigned char)s[p], "!~@&0123456789")) {
+                emit(o, SK_VAR, i, p + 1);
+                i = p + 1;
+                st->js_value = 1;
+                continue;
+            }
+        }
+        if (ch == ':' && i + 1 < len && is_ident0((unsigned char)s[i + 1]) &&
+            !(i > 0 && (s[i - 1] == ':' || is_word((unsigned char)s[i - 1])))) {     // :symbol
+            int e = rb_ident_end(s, len, i + 1);
+            emit(o, SK_VAR, i, e);
+            i = e;
+            st->js_value = 1;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            st->js_value = ch == ')' || ch == ']' || ch == '}';
+            decl = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = rb_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            st->js_value = 1;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = rb_ident_end(s, len, i);
+            const char* w = s + i;
+            int wn = e - i;
+            int prop = i > 0 && s[i - 1] == '.';                    // obj.name, obj&.name
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (!prop && e < len && s[e] == ':' && !(e + 1 < len && s[e + 1] == ':')) {   // keyword argument: name:
+                emit(o, SK_VAR, i, e);
+                i = e;
+                st->js_value = 1;
+                continue;
+            }
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was == 1 && wn == 4 && memcmp(w, "self", 4) == 0) { kind = SK_CONST; decl = 1; }   // def self.x
+            else if (was == 2 && wn == 4 && memcmp(w, "self", 4) == 0) { kind = SK_CONST; decl = 2; }   // class << self
+            else if (was == 1) kind = SK_FN;
+            else if (was == 2) kind = SK_TY;
+            else if (was == 3) kind = SK_LIB;
+            else if (IN(w, wn, RB_KW)) kind = SK_KW;
+            else if (IN(w, wn, RB_CONST)) kind = SK_CONST;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes, Integer(...)
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else if (call) kind = SK_FN;
+            else kind = SK_ID;
+            if (!prop && wn == 3 && memcmp(w, "def", 3) == 0) decl = 1;
+            else if (!prop && wn == 5 && memcmp(w, "class", 5) == 0) decl = 2;
+            else if (!prop && wn == 6 && memcmp(w, "module", 6) == 0) decl = 3;
+            emit(o, kind, i, e);
+            i = e;
+            // after a value, '/' and '%' divide; after a keyword or operator, they start literals
+            st->js_value = !(kind == SK_KW || (kind == SK_CONST && !IN(w, wn, RB_VALUE)));
+            continue;
+        }
+        if (!is_space(ch)) st->js_value = 0;                        // operators and punctuation
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -2366,6 +2672,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_CSHARP: lex_cs(out, line, len, st);     break;
         case SYN_GO:     lex_go(out, line, len, st);     break;
         case SYN_RUST:   lex_rs(out, line, len, st);     break;
+        case SYN_RUBY:   lex_rb(out, line, len, st);     break;
         default:         break;
     }
     // trailing plain text up to the end of the line
