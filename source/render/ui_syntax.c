@@ -58,6 +58,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "ps1") || ieq(name, len, "psm1") || ieq(name, len, "powershell") || ieq(name, len, "pwsh")) return SYN_POWERSHELL;
     if (ieq(name, len, "bat") || ieq(name, len, "cmd")) return SYN_BATCH;
     if (ieq(name, len, "fs") || ieq(name, len, "fsx") || ieq(name, len, "fsi") || ieq(name, len, "fsharp")) return SYN_FSHARP;
+    if (ieq(name, len, "dart")) return SYN_DART;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -4141,6 +4142,216 @@ static void lex_fs(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Dart
+static const char* const DT_KW[]    = { "assert", "await", "break", "case", "catch", "continue", "default", "do", "else",
+                                        "finally", "for", "if", "rethrow", "return", "switch", "throw", "try", "while",
+                                        "yield" };
+static const char* const DT_CONST[] = { "abstract", "as", "async", "class", "const", "enum", "export", "extends",
+                                        "extension", "factory", "false", "final", "implements", "import", "in", "interface",
+                                        "is", "late", "library", "mixin", "new", "null", "on", "operator", "part", "required",
+                                        "static", "super", "this", "true", "typedef", "var", "with" };
+static const char* const DT_TYPES[] = { "bool", "double", "dynamic", "int", "num", "void", "Never" };
+
+// escape at the backslash s[i]: \n, \x41, \u0041, \u{1F600} or one character; returns end
+static int dt_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    if (s[p] == 'x' && p + 2 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2])) return p + 3;
+    if (s[p] == 'u') {
+        if (p + 1 < len && s[p + 1] == '{') {
+            for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
+            return p + 1;
+        }
+        if (p + 4 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]) &&
+            is_hex((unsigned char)s[p + 3]) && is_hex((unsigned char)s[p + 4]))
+            return p + 5;
+    }
+    return p + 1;
+}
+
+// body of a string from 'from', closed by q (triple: by three q). Raw strings have no escapes.
+// $name and ${expr} interpolate. An open triple-quoted string stays in st->quote, st->da_flags.
+static int dt_str_body(SynRunList* o, const char* s, int len, int seg, int from, int q, int triple, int raw,
+                       SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (!raw && c == '\\' && k + 1 < len) {
+            int e = dt_escape_end(s, len, k);
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, e);
+            k = e;
+            seg = e;
+            continue;
+        }
+        if (!raw && c == '$' && k + 1 < len) {
+            if (s[k + 1] == '{') {
+                int e = py_interp_end(s, len, k + 1);
+                if (e > 0) {
+                    emit(o, SK_STR, seg, k);
+                    emit(o, SK_INTERP, k, e);
+                    k = e;
+                    seg = e;
+                    continue;
+                }
+            } else if (is_ident0((unsigned char)s[k + 1])) {
+                int e = k + 1;
+                while (e < len && is_word((unsigned char)s[e])) e++;
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_VAR, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (c == q) {
+            if (!triple) {
+                emit(o, SK_STR, seg, k + 1);
+                st->quote = 0;
+                return k + 1;
+            }
+            if (k + 2 < len && s[k + 1] == q && s[k + 2] == q) {
+                emit(o, SK_STR, seg, k + 3);
+                st->quote = 0;
+                return k + 3;
+            }
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (triple) {
+        st->quote = (uint8_t)q;
+        st->da_flags = (uint8_t)(1 | (raw ? 2 : 0));
+    }
+    return len;
+}
+
+// DT_NUMBER: hex, decimal with fraction and exponent
+static int dt_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
+        p += 2;
+        while (p < len && is_hex((unsigned char)s[p])) p++;
+        return p;
+    }
+    while (p < len && is_dig((unsigned char)s[p])) p++;
+    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+        p++;
+        while (p < len && is_dig((unsigned char)s[p])) p++;
+    }
+    int e = exp_end(s, len, p);
+    if (e >= 0) p = e;
+    return p;
+}
+
+static void lex_dart(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                        // 1: name follows a modifier, 2: class-like name, 3: library name
+    if (st->block) {                     // /* ... */ comments nest, as in Rust
+        i = rs_comment_body(o, s, len, 0, 0, st->rs_depth, st);
+        if (st->block) return;
+    } else if (st->quote) {              // a triple-quoted string from the line above
+        int q = st->quote;
+        st->quote = 0;
+        i = dt_str_body(o, s, len, 0, 0, q, 1, st->da_flags & 2, st);
+        if (st->quote) return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            i = rs_comment_body(o, s, len, i, i + 2, 1, st);
+            if (st->block) return;
+            continue;
+        }
+        if (ch == '\'' || ch == '"') {
+            int triple = i + 2 < len && s[i + 1] == ch && s[i + 2] == ch;
+            if (triple) {
+                emit(o, SK_STR, i, i + 3);
+                i = dt_str_body(o, s, len, i + 3, i + 3, ch, 1, 0, st);
+            } else {
+                if (unterminated(s, len, i, ch)) {
+                    emit(o, SK_BAD, i, len);
+                    return;
+                }
+                i = dt_str_body(o, s, len, i, i + 1, ch, 0, 0, st);
+            }
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '@' && i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // @override
+            int e = i + 1;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            emit(o, SK_PP, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = dt_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            // r'...' and r"...": raw strings (r'''...''' too)
+            if (wn == 1 && w[0] == 'r' && e < len && (s[e] == '\'' || s[e] == '"')) {
+                int q = s[e];
+                int triple = e + 2 < len && s[e + 1] == q && s[e + 2] == q;
+                if (triple) {
+                    emit(o, SK_STR, i, e + 3);
+                    i = dt_str_body(o, s, len, e + 3, e + 3, q, 1, 1, st);
+                } else {
+                    i = dt_str_body(o, s, len, i, e + 1, q, 0, 1, st);
+                }
+                if (st->quote) return;
+                continue;
+            }
+            int prop = i > 0 && s[i - 1] == '.';
+            int named = st->depth > 0 && st->stack[st->depth - 1] == ')' && e < len && s[e] == ':';   // f(name: value)
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (named) kind = SK_VAR;
+            else if (was == 1) kind = call ? SK_FN : SK_ID;
+            else if (was == 2) kind = SK_TY;
+            else if (was == 3) kind = SK_LIB;
+            else if (IN(w, wn, DT_KW)) kind = SK_KW;
+            else if (IN(w, wn, DT_CONST)) kind = SK_CONST;
+            else if (IN(w, wn, DT_TYPES)) kind = SK_TY;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes, List, String
+            else if (call) kind = SK_FN;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop && !named) {
+                if ((wn == 5 && memcmp(w, "class", 5) == 0) || (wn == 5 && memcmp(w, "mixin", 5) == 0) ||
+                    (wn == 4 && memcmp(w, "enum", 4) == 0) || (wn == 9 && memcmp(w, "extension", 9) == 0) ||
+                    (wn == 7 && memcmp(w, "typedef", 7) == 0))
+                    decl = 2;
+                else if ((wn == 6 && memcmp(w, "import", 6) == 0) || (wn == 4 && memcmp(w, "part", 4) == 0) ||
+                         (wn == 7 && memcmp(w, "library", 7) == 0))
+                    decl = 3;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -4159,6 +4370,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_POWERSHELL: lex_ps(out, line, len, st); break;
         case SYN_BATCH:  lex_bat(out, line, len, st);    break;
         case SYN_FSHARP: lex_fs(out, line, len, st);     break;
+        case SYN_DART:   lex_dart(out, line, len, st);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;

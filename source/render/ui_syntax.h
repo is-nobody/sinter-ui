@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // languages a text area can highlight; SYN_NONE draws plain text
-enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP };
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP, SYN_DART };
 
 // token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
 enum {
@@ -51,6 +51,7 @@ typedef struct {
     uint8_t pl_now;                 // Perl: the open heredoc does not interpolate
     uint8_t fs_depth;               // F#: open nested (* *) comments
     uint8_t fs_interp;              // F#: the open string interpolates
+    uint8_t da_flags;               // Dart: open triple-quoted string: bit 0 set, bit 1 raw
     char    heredoc_tag[SYN_HEREDOC_MAX];
 } SynState;
 
