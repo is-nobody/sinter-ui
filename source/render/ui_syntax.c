@@ -51,6 +51,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "c") || ieq(name, len, "h")) return SYN_C;
     if (ieq(name, len, "js") || ieq(name, len, "javascript") || ieq(name, len, "mjs") ||
         ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
+    if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -1081,6 +1082,201 @@ static void lex_js(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Python
+static const char* const PY_KW[]    = { "if", "elif", "else", "for", "while", "break", "continue", "return", "try",
+                                        "except", "finally", "raise", "with", "yield", "await", "pass", "assert",
+                                        "import", "from", "as" };
+static const char* const PY_DECL[]  = { "def", "class", "lambda", "global", "nonlocal", "del", "async", "in", "is",
+                                        "not", "and", "or", "True", "False", "None" };
+static const char* const PY_LIB[]   = { "os", "sys", "math", "re", "json", "typing", "collections", "itertools",
+                                        "functools", "asyncio", "pathlib", "datetime", "logging", "subprocess",
+                                        "dataclasses" };
+static const char* const PY_TYPES[] = { "int", "float", "str", "bool", "bytes", "bytearray", "list", "dict", "set",
+                                        "frozenset", "tuple", "complex", "object", "type", "range" };
+
+// PY_NUMBER: 0x / 0o / 0b literals, decimals with '_' separators, exponent, imaginary suffix j
+static int py_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p < len && s[p] == '.') {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    if (p < len && (s[p] == 'j' || s[p] == 'J')) p++;
+    return p;
+}
+
+// string prefixes: any of r, b, f, u in one or two letters (rb, Rf, ...)
+static int py_prefix(const char* w, int n) {
+    for (int k = 0; k < n; k++)
+        if (!in_set((unsigned char)w[k], "rRbBfFuU")) return 0;
+    return 1;
+}
+
+// f-string "{expr}" at '{': returns the end after the matching '}' on this line, or -1
+static int py_interp_end(const char* s, int len, int i) {
+    int d = 0;
+    for (int k = i; k < len; k++) {
+        if (s[k] == '{') d++;
+        else if (s[k] == '}' && --d == 0) return k + 1;
+    }
+    return -1;
+}
+
+// body of a string, from i up to its closing quote(s). A triple-quoted string that is still open
+// at the end of the line is remembered in st->quote and st->py_flags for the next line.
+static int py_string_body(SynRunList* o, const char* s, int len, int i, int quote, int triple,
+                          int raw, int fstr, SynState* st) {
+    int seg = i;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            if (raw) { i += 2; continue; }        // raw: the backslash is text, but still shields a quote
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, i + 2);
+            i += 2;
+            seg = i;
+            continue;
+        }
+        if (fstr && c == '{') {
+            if (i + 1 < len && s[i + 1] == '{') { i += 2; continue; }   // "{{" is a literal brace
+            int e = py_interp_end(s, len, i);
+            if (e > 0) {
+                emit(o, SK_STR, seg, i);
+                emit(o, SK_INTERP, i, e);
+                i = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (c == quote) {
+            if (!triple) {
+                emit(o, SK_STR, seg, i + 1);
+                st->quote = 0;
+                return i + 1;
+            }
+            if (i + 2 < len && s[i + 1] == quote && s[i + 2] == quote) {
+                emit(o, SK_STR, seg, i + 3);
+                st->quote = 0;
+                return i + 3;
+            }
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (triple) {
+        st->quote = (uint8_t)quote;
+        st->py_flags = (uint8_t)((raw ? 1 : 0) | (fstr ? 2 : 0));
+    }
+    return len;
+}
+
+// a string starting at start (its prefix, if any); q0 is the first quote character
+static int lex_py_string(SynRunList* o, const char* s, int len, int start, int q0, int raw, int fstr,
+                         SynState* st) {
+    int quote = (unsigned char)s[q0];
+    int triple = q0 + 2 < len && s[q0 + 1] == quote && s[q0 + 2] == quote;
+    int body = triple ? q0 + 3 : q0 + 1;
+    if (!triple && unterminated(s, len, q0, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    emit(o, SK_STR, start, body);
+    return py_string_body(o, s, len, body, quote, triple, raw, fstr, st);
+}
+
+static void lex_py(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;      // 1: the next name is a def, 2: it is a class
+    int bol = 1;       // still before the first code character of the line (for decorators)
+    if (st->quote) {   // a triple-quoted string from the line above
+        i = py_string_body(o, s, len, 0, st->quote, 1, st->py_flags & 1, st->py_flags & 2, st);
+        if (st->quote) return;
+        bol = 0;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '#') { emit(o, SK_COM, i, len); return; }
+        if (ch == '"' || ch == '\'') {
+            i = lex_py_string(o, s, len, i, i, 0, 0, st);
+            if (st->quote) return;
+            bol = 0;
+            continue;
+        }
+        if (ch == '@' && bol) {           // decorator: @name or @pkg.name
+            int e = i + 1;
+            while (e < len && (is_word((unsigned char)s[e]) || s[e] == '.')) e++;
+            emit(o, SK_PP, i, e);
+            i = e;
+            bol = 0;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;
+            bol = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = py_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            bol = 0;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            if (wn <= 2 && e < len && (s[e] == '"' || s[e] == '\'') && py_prefix(w, wn)) {
+                int raw = 0, fstr = 0;
+                for (int k = 0; k < wn; k++) {
+                    if (w[k] == 'r' || w[k] == 'R') raw = 1;
+                    if (w[k] == 'f' || w[k] == 'F') fstr = 1;
+                }
+                i = lex_py_string(o, s, len, i, e, raw, fstr, st);
+                if (st->quote) return;
+                bol = 0;
+                continue;
+            }
+            int prop = i > 0 && s[i - 1] == '.';       // obj.name: keywords and globals do not apply
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was == 1) kind = SK_FN;           // def name
+            else if (was == 2) kind = SK_TY;           // class name
+            else if (IN(w, wn, PY_KW)) kind = SK_KW;
+            else if (IN(w, wn, PY_DECL)) kind = SK_CONST;
+            else if (IN(w, wn, PY_LIB)) kind = SK_LIB;
+            else if (IN(w, wn, PY_TYPES)) kind = SK_TY;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes, exceptions
+            else if (call) kind = SK_FN;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop && wn == 3 && memcmp(w, "def", 3) == 0) decl = 1;
+            else if (!prop && wn == 5 && memcmp(w, "class", 5) == 0) decl = 2;
+            emit(o, kind, i, e);
+            i = e;
+            bol = 0;
+            continue;
+        }
+        if (!is_space(ch)) bol = 0;
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -1091,6 +1287,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_CPP:    lex_c(out, line, len, st, 1);   break;
         case SYN_BASH:   lex_bash(out, line, len, st);   break;
         case SYN_JS:     lex_js(out, line, len, st);     break;
+        case SYN_PY:     lex_py(out, line, len, st);     break;
         default:         break;
     }
     // trailing plain text up to the end of the line

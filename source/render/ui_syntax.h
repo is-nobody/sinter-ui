@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // languages a text area can highlight; SYN_NONE draws plain text
-enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS };
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY };
 
 // token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
 enum {
@@ -32,6 +32,7 @@ typedef struct {
     uint8_t heredoc_dash;           // bash: <<- heredoc, leading tabs ignored
     uint8_t heredoc_len;            // bytes used in heredoc_tag
     uint8_t js_value;               // JavaScript: last token ends a value, so '/' is division
+    uint8_t py_flags;               // Python: raw (1) / f-string (2) flags of an open triple-quoted string
     char    heredoc_tag[SYN_HEREDOC_MAX];
 } SynState;
 
