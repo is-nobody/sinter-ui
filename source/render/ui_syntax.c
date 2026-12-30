@@ -55,6 +55,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "r")) return SYN_R;
     if (ieq(name, len, "php")) return SYN_PHP;
     if (ieq(name, len, "pl") || ieq(name, len, "perl") || ieq(name, len, "pm")) return SYN_PERL;
+    if (ieq(name, len, "ps1") || ieq(name, len, "psm1") || ieq(name, len, "powershell") || ieq(name, len, "pwsh")) return SYN_POWERSHELL;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -3466,6 +3467,254 @@ static void lex_pl(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// PowerShell (keywords and operators are case-insensitive)
+static const char* const PS_KW[]    = { "begin", "break", "catch", "continue", "do", "else", "elseif", "end", "exit",
+                                        "finally", "for", "foreach", "from", "if", "in", "process", "return", "switch",
+                                        "throw", "trap", "try", "until", "while" };
+static const char* const PS_CONST[] = { "class", "data", "define", "dynamicparam", "enum", "filter", "function", "hidden",
+                                        "param", "static", "using", "var", "workflow", "true", "false", "null" };
+// comparison, logical, bitwise and string operators written as -name
+static const char* const PS_OPS[]   = { "and", "band", "bnot", "bor", "bxor", "as", "ceq", "cge", "cgt", "cle", "clt",
+                                        "cne", "contains", "eq", "ge", "gt", "in", "is", "isnot", "join", "le", "like",
+                                        "lt", "match", "ne", "not", "notcontains", "notin", "notlike", "notmatch",
+                                        "or", "replace", "shl", "shr", "split", "xor" };
+
+static int ps_in(const char* w, int n, const char* const* arr, int count) {
+    for (int k = 0; k < count; k++) if (ieq(w, n, arr[k])) return 1;
+    return 0;
+}
+
+// PS_NUMBER: hex, decimal with fraction and exponent, then a suffix: L, D, or KB, MB, GB, TB, PB
+static int ps_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
+        p += 2;
+        while (p < len && is_hex((unsigned char)s[p])) p++;
+    } else {
+        while (p < len && is_dig((unsigned char)s[p])) p++;
+        if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+            p++;
+            while (p < len && is_dig((unsigned char)s[p])) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    while (p < len && isalpha((unsigned char)s[p])) p++;
+    return p;
+}
+
+// end (after the closer) of a group that opens at s[i]; -1 when it is not closed on this line
+static int ps_group_end(const char* s, int len, int i, int open, int close) {
+    int d = 0;
+    for (int k = i; k < len; k++) {
+        if (s[k] == open) d++;
+        else if (s[k] == close && --d == 0) return k + 1;
+    }
+    return -1;
+}
+
+// the body of a '...' (quote '\'', no interpolation) or "..." (quote '"', interpolating) string from 'from'.
+// quote 0 is a here-string line (no closer). An open string stays in st->quote.
+static int ps_body(SynRunList* o, const char* s, int len, int seg, int from, int quote, int interp, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (interp && c == '`' && k + 1 < len) {                    // `n, `t, `" ... escapes
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        if (quote && c == quote) {
+            if (k + 1 < len && s[k + 1] == quote) {                 // '' or "" inside the string
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_ESC, k, k + 2);
+                k += 2;
+                seg = k;
+                continue;
+            }
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        if (interp && c == '$' && k + 1 < len) {
+            int e = -1;
+            if (s[k + 1] == '(') e = ps_group_end(s, len, k + 1, '(', ')');        // $(expression)
+            else if (s[k + 1] == '{') e = ps_group_end(s, len, k + 1, '{', '}');   // ${name}
+            if (e > 0) {
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_INTERP, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+            if (is_ident0((unsigned char)s[k + 1])) {                             // $name, $scope:name
+                int e2 = k + 1;
+                while (e2 < len && (is_word((unsigned char)s[e2]) ||
+                                    (s[e2] == ':' && e2 + 1 < len && is_ident0((unsigned char)s[e2 + 1])))) e2++;
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_VAR, k, e2);
+                k = e2;
+                seg = e2;
+                continue;
+            }
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (quote) st->quote = (uint8_t)quote;
+    return len;
+}
+
+static void lex_ps(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                       // 1: function name, 2: class or enum name
+    int cmd = 1;                        // a command name may start here (start of a statement)
+    if (st->block) {                    // <# ... #>
+        int end = find2(s, len, 0, '#', '>');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        st->block = 0;
+        i = end + 2;
+    } else if (st->quote == 'H') {      // here-string body: closes at a line that starts with "@ or '@
+        if (len >= 2 && s[0] == st->pl_close && s[1] == '@') {
+            emit(o, SK_PP, 0, 2);
+            st->quote = 0;
+            i = 2;
+        } else {
+            ps_body(o, s, len, 0, 0, 0, st->pl_interp, st);
+            return;
+        }
+    } else if (st->quote) {             // a "..." or '...' string from the line above
+        int q = st->quote;
+        st->quote = 0;
+        i = ps_body(o, s, len, 0, 0, q, q == '"', st);
+        if (st->quote) return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '#') { emit(o, SK_COM, i, len); return; }
+        if (ch == '<' && i + 1 < len && s[i + 1] == '#') {          // <# block comment #>
+            int end = find2(s, len, i + 2, '#', '>');
+            if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '@' && i + 1 < len && (s[i + 1] == '"' || s[i + 1] == '\'')) {   // here-string @" or @'
+            int p = i + 2;
+            while (p < len && is_space((unsigned char)s[p])) p++;
+            if (p == len) {
+                emit(o, SK_STR, i, len);
+                st->quote = 'H';
+                st->pl_close = (uint8_t)s[i + 1];
+                st->pl_interp = s[i + 1] == '"';
+                return;
+            }
+        }
+        if (ch == '"' || ch == '\'') {
+            i = ps_body(o, s, len, i, i + 1, ch, ch == '"', st);
+            if (st->quote) return;
+            cmd = 0;
+            continue;
+        }
+        if (ch == '$') {                                             // $name, $scope:name, ${name}, $?, $$
+            if (i + 1 < len && s[i + 1] == '{') {
+                int e = ps_group_end(s, len, i + 1, '{', '}');
+                if (e > 0) { emit(o, SK_VAR, i, e); i = e; cmd = 0; continue; }
+            }
+            if (i + 1 < len && is_ident0((unsigned char)s[i + 1])) {
+                int e = i + 1;
+                while (e < len && (is_word((unsigned char)s[e]) ||
+                                   (s[e] == ':' && e + 1 < len && is_ident0((unsigned char)s[e + 1])))) e++;
+                emit(o, SK_VAR, i, e);
+                i = e;
+                cmd = 0;
+                continue;
+            }
+            if (i + 1 < len && in_set((unsigned char)s[i + 1], "?$^")) {
+                emit(o, SK_VAR, i, i + 2);
+                i += 2;
+                cmd = 0;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (ch == '@' && i + 1 < len && is_ident0((unsigned char)s[i + 1])) {       // @splat
+            int e = i + 1;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            emit(o, SK_VAR, i, e);
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (ch == '-' && i + 1 < len && is_ident0((unsigned char)s[i + 1]) && !(i > 0 && is_word((unsigned char)s[i - 1]))) {
+            int e = i + 1;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            if (ps_in(s + i + 1, e - i - 1, PS_OPS, (int)(sizeof(PS_OPS) / sizeof(PS_OPS[0])))) emit(o, SK_CONST, i, e);
+            else emit(o, SK_VAR, i, e);                              // -Path, -Recurse: a parameter
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;
+            cmd = ch == '{';
+            i++;
+            continue;
+        }
+        if (ch == ';' || ch == '|' || ch == '&') { cmd = 1; i++; continue; }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]) && !(i > 0 && s[i - 1] == '.'))) {
+            int e = ps_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int in_type = st->depth > 0 && st->stack[st->depth - 1] == ']';
+            int e = i;
+            int has_dash = 0;
+            while (e < len) {
+                if (is_word((unsigned char)s[e])) e++;
+                else if (s[e] == '-' && e + 1 < len && is_ident0((unsigned char)s[e + 1])) { has_dash = 1; e++; }
+                else if (in_type && s[e] == '.' && e + 1 < len && is_ident0((unsigned char)s[e + 1])) e++;
+                else break;
+            }
+            const char* w = s + i;
+            int wn = e - i;
+            int prop = (i > 0 && s[i - 1] == '.') || (i >= 2 && s[i - 2] == ':' && s[i - 1] == ':');
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (was == 1) kind = SK_FN;
+            else if (was == 2) kind = SK_TY;
+            else if (prop) kind = call ? SK_FN : (all_caps(w, wn) ? SK_CONST : SK_ID);
+            else if (has_dash) kind = SK_FN;                       // Get-ChildItem
+            else if (in_type) kind = SK_TY;                        // [System.IO.File]
+            else if (ps_in(w, wn, PS_KW, (int)(sizeof(PS_KW) / sizeof(PS_KW[0])))) kind = SK_KW;
+            else if (ps_in(w, wn, PS_CONST, (int)(sizeof(PS_CONST) / sizeof(PS_CONST[0])))) kind = SK_CONST;
+            else if (cmd) kind = SK_FN;                            // a bare command name
+            else kind = SK_ID;
+            if (!prop) {
+                if (wn == 8 && ieq(w, wn, "function")) decl = 1;
+                else if ((wn == 5 && ieq(w, wn, "class")) || (wn == 4 && ieq(w, wn, "enum"))) decl = 2;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (!is_space(ch)) cmd = 0;
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -3481,6 +3730,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_R:      lex_r(out, line, len, st);      break;
         case SYN_PHP:    lex_php(out, line, len, st);    break;
         case SYN_PERL:   lex_pl(out, line, len, st);     break;
+        case SYN_POWERSHELL: lex_ps(out, line, len, st); break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
