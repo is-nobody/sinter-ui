@@ -72,6 +72,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "css")) return SYN_CSS;
     if (ieq(name, len, "html") || ieq(name, len, "htm") || ieq(name, len, "xhtml")) return SYN_HTML;
     if (ieq(name, len, "xml") || ieq(name, len, "xsd") || ieq(name, len, "xsl") || ieq(name, len, "svg")) return SYN_XML;
+    if (ieq(name, len, "yaml") || ieq(name, len, "yml")) return SYN_YAML;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -5815,6 +5816,166 @@ static void lex_html(SynRunList* o, const char* s, int len, SynState* st, int xm
     }
 }
 
+// YAML
+static const char* const YAML_LITERAL[] = { "true", "false", "yes", "no", "on", "off", "null", "~" };
+
+static int yaml_flow(int c) { return c == ',' || c == '[' || c == ']' || c == '{' || c == '}'; }
+
+// a plain word of YAML numbers: 12, -1.5, 3e+2, .5, 0x1F, .inf, .nan
+static int yaml_number_word(const char* w, int n) {
+    int p = 0;
+    if (p < n && (w[p] == '+' || w[p] == '-')) p++;
+    if (ieq(w + p, n - p, ".inf") || ieq(w + p, n - p, ".nan")) return 1;
+    if (n > 2 && w[0] == '0' && w[1] == 'x') {
+        for (int k = 2; k < n; k++) if (!is_hex((unsigned char)w[k])) return 0;
+        return 1;
+    }
+    int d = p;
+    while (p < n && is_dig((unsigned char)w[p])) p++;
+    int ints = p - d, frac = 0;
+    if (p < n && w[p] == '.') {
+        p++;
+        int fd = p;
+        while (p < n && is_dig((unsigned char)w[p])) p++;
+        frac = p - fd;
+    }
+    if (ints == 0 && frac == 0) return 0;
+    if (p < n && (w[p] == 'e' || w[p] == 'E')) {
+        p++;
+        if (p < n && (w[p] == '+' || w[p] == '-')) p++;
+        int ed = p;
+        while (p < n && is_dig((unsigned char)w[p])) p++;
+        if (p == ed) return 0;
+    }
+    return p == n;
+}
+
+// a double-quoted YAML string [i, e): backslash escapes are colored apart
+static void yaml_dq(SynRunList* o, const char* s, int i, int e) {
+    int seg = i;
+    int k = i + 1;
+    while (k < e - 1) {
+        if (s[k] == '\\' && k + 1 < e - 1) {
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, e);
+}
+
+static void lex_yaml(SynRunList* o, const char* s, int len, SynState* st) {
+    if (st->block == 3) {                              // inside a | or > block scalar
+        int p = 0;
+        while (p < len && s[p] == ' ') p++;
+        if (p == len) return;                          // blank lines stay in the block
+        if (p > (int)st->yaml_indent) { emit(o, SK_STR, p, len); return; }
+        st->block = 0;                                 // a line at or left of the parent ends it
+    }
+    int i = 0;
+    if (st->quote) {                                   // a quoted string that began on an earlier line
+        int k = 0;
+        while (k < len && s[k] != st->quote) { if (st->quote == '"' && s[k] == '\\') k++; k++; }
+        if (k >= len) { emit(o, SK_STR, 0, len); return; }
+        emit(o, SK_STR, 0, k + 1);
+        st->quote = 0;
+        i = k + 1;
+    }
+    int ind = 0;
+    while (ind < len && s[ind] == ' ') ind++;
+    if (i < ind) i = ind;
+    int parent = ind;                                  // column of the last key or dash on this line
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch)) { i++; continue; }
+        if (ch == '#' && (i == 0 || is_space((unsigned char)s[i - 1]))) { emit(o, SK_COM, i, len); return; }
+        if (i == 0 && len >= 3 && (memcmp(s, "---", 3) == 0 || memcmp(s, "...", 3) == 0) &&
+            (len == 3 || is_space((unsigned char)s[3]))) { emit(o, SK_PP, 0, len); return; }
+        if (ch == '-' && (i + 1 == len || is_space((unsigned char)s[i + 1]))) {   // list item
+            emit(o, SK_LIB, i, i + 1);
+            parent = i;
+            i++;
+            continue;
+        }
+        if (ch == '[' || ch == ']' || ch == '{' || ch == '}') { bracket(o, st, ch, 1, 1, i); i++; continue; }
+        if (ch == ',') { i++; continue; }
+        if (ch == '&' || ch == '*') {                  // &anchor, *alias
+            int e = i + 1;
+            while (e < len && !is_space((unsigned char)s[e]) && !yaml_flow((unsigned char)s[e])) e++;
+            if (e > i + 1) { emit(o, SK_VAR, i, e); i = e; continue; }
+            i++;
+            continue;
+        }
+        if (ch == '!') {                               // !tag, !!str
+            int e = i + 1;
+            while (e < len && !is_space((unsigned char)s[e]) && !yaml_flow((unsigned char)s[e])) e++;
+            emit(o, SK_KW, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            int k = i + 1, closed = -1;
+            while (k < len) {
+                if (ch == '"' && s[k] == '\\') { k += 2; continue; }
+                if (s[k] == ch) { closed = k; break; }
+                k++;
+            }
+            int e = closed >= 0 ? closed + 1 : len;
+            int after = e;
+            while (after < len && is_space((unsigned char)s[after])) after++;
+            if (closed >= 0 && after < len && s[after] == ':' && (after + 1 == len || is_space((unsigned char)s[after + 1]))) {
+                emit(o, SK_ID, i, e);                  // "quoted key": 
+                parent = i;
+            } else if (ch == '"') {
+                yaml_dq(o, s, i, e);
+            } else {
+                emit(o, SK_STR, i, e);
+            }
+            if (closed < 0) { st->quote = (uint8_t)ch; return; }
+            i = e;
+            continue;
+        }
+        if (ch == '|' || ch == '>') {                  // block scalar header: | |- >+ 2
+            int p = i + 1;
+            while (p < len && (s[p] == '+' || s[p] == '-' || is_dig((unsigned char)s[p]))) p++;
+            int q = p;
+            while (q < len && is_space((unsigned char)s[q])) q++;
+            if (q == len || s[q] == '#') {
+                emit(o, SK_KW, i, p);
+                st->block = 3;
+                st->yaml_indent = (uint8_t)(parent > 255 ? 255 : parent);
+                if (q < len) emit(o, SK_COM, q, len);
+                return;
+            }
+        }
+        // a plain scalar, or a key when a colon follows it
+        int e = i;
+        int flow = st->depth > 0;
+        while (e < len) {
+            int c = (unsigned char)s[e];
+            if (c == ':' && (e + 1 == len || is_space((unsigned char)s[e + 1]) || (flow && yaml_flow((unsigned char)s[e + 1])))) break;
+            if (c == '#' && e > i && is_space((unsigned char)s[e - 1])) break;
+            if (flow && yaml_flow(c)) break;
+            e++;
+        }
+        int te = e;
+        while (te > i && is_space((unsigned char)s[te - 1])) te--;
+        if (te == i) { i++; continue; }
+        if (e < len && s[e] == ':') {                  // key: value
+            emit(o, SK_ID, i, te);
+            parent = i;
+            i = e;
+            continue;
+        }
+        if (yaml_number_word(s + i, te - i)) emit(o, SK_NUM, i, te);
+        else if (IN(s + i, te - i, YAML_LITERAL)) emit(o, SK_CONST, i, te);
+        i = e;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -5846,6 +6007,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_CSS:    lex_css(out, line, len, st);    break;
         case SYN_HTML:   lex_html(out, line, len, st, 0); break;
         case SYN_XML:    lex_html(out, line, len, st, 1); break;
+        case SYN_YAML:   lex_yaml(out, line, len, st);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
