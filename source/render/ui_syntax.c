@@ -65,6 +65,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "mm") || ieq(name, len, "objcpp") || ieq(name, len, "objc++") || ieq(name, len, "objective-c++")) return SYN_OBJCPP;
     if (ieq(name, len, "make") || ieq(name, len, "makefile") || ieq(name, len, "mk") || ieq(name, len, "mak")) return SYN_MAKE;
     if (ieq(name, len, "cmake")) return SYN_CMAKE;
+    if (ieq(name, len, "hlsl") || ieq(name, len, "hlsli") || ieq(name, len, "fx") || ieq(name, len, "fxh")) return SYN_HLSL;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -541,9 +542,78 @@ static const char* const OBJC_CONST[] = { "NO", "Nil", "YES", "nil", "nonnull", 
                                           "__block", "__strong", "__unsafe_unretained", "__weak", "_Nonnull", "_Nullable" };
 static const char* const OBJC_TYPES[] = { "BOOL", "Class", "IMP", "SEL", "id", "instancetype" };
 
+// HLSL (lex_c with cpp == 5): C-style syntax with shader keywords, resource types, intrinsics and semantics
+static const char* const HLSL_CONTROL[]   = { "break", "case", "continue", "default", "discard", "do", "else", "for",
+                                              "if", "return", "switch", "while" };
+static const char* const HLSL_KEYWORDS[]  = { "const", "static", "inline", "uniform", "in", "out", "inout", "extern",
+                                              "volatile", "shared", "groupshared", "precise", "centroid", "linear",
+                                              "nointerpolation", "noperspective", "sample", "row_major", "column_major",
+                                              "register", "packoffset", "typedef", "void", "true", "false", "unorm", "snorm",
+                                              "technique", "technique10", "pass", "interface", "globallycoherent", "struct", "cbuffer", "tbuffer" };
+static const char* const HLSL_DECLARERS[] = { "struct", "cbuffer", "tbuffer", "interface" };
+static const char* const HLSL_TYPES[]     = { "matrix", "sampler", "sampler1D", "sampler2D", "sampler3D",
+                                              "samplerCUBE", "SamplerState", "SamplerComparisonState", "Texture", "Texture1D",
+                                              "Texture1DArray", "Texture2D", "Texture2DArray", "Texture2DMS", "Texture2DMSArray",
+                                              "Texture3D", "TextureCube", "TextureCubeArray", "RWTexture1D", "RWTexture1DArray",
+                                              "RWTexture2D", "RWTexture2DArray", "RWTexture3D", "Buffer", "RWBuffer",
+                                              "ByteAddressBuffer", "RWByteAddressBuffer", "StructuredBuffer",
+                                              "RWStructuredBuffer", "AppendStructuredBuffer", "ConsumeStructuredBuffer",
+                                              "RasterizerOrderedBuffer", "RasterizerOrderedByteAddressBuffer",
+                                              "RasterizerOrderedStructuredBuffer", "RasterizerOrderedTexture2D",
+                                              "RasterizerOrderedTexture3D", "ConstantBuffer", "TextureBuffer",
+                                              "InputPatch", "OutputPatch", "PointStream", "LineStream", "TriangleStream" };
+static const char* const HLSL_INTRINSIC[] = { "abs", "acos", "all", "any", "asdouble", "asfloat", "asint", "asuint", "asin",
+                                              "atan", "atan2", "ceil", "clamp", "cos", "cosh", "cross", "ddx", "ddy", "degrees",
+                                              "determinant", "distance", "dot", "exp", "exp2", "f16tof32", "f32tof16", "floor",
+                                              "fmod", "frac", "frexp", "fwidth", "isinf", "isnan", "ldexp", "length", "lerp",
+                                              "log", "log10", "log2", "mad", "max", "min", "modf", "mul", 
+                                              "normalize", "pow", "radians", "rcp", "reflect", "refract", "round", "rsqrt",
+                                              "saturate", "sign", "sin", "sincos", "sinh", "smoothstep", "sqrt", "step", "tan",
+                                              "tanh", "transpose", "trunc", "countbits", "firstbithigh", "firstbitlow",
+                                              "reversebits", "faceforward", "GetDimensions", "Load", "Sample",
+                                              "SampleBias", "SampleCmp", "SampleCmpLevelZero", "SampleGrad", "SampleLevel",
+                                              "Gather", "GatherRed", "GatherGreen", "GatherBlue", "GatherAlpha", "GatherCmp",
+                                              "Append", "Consume", "IncrementCounter", "DecrementCounter", "RestartStrip",
+                                              "EmitVertex", "EmitPrimitive", "InterlockedAdd", "InterlockedAnd",
+                                              "InterlockedCompareExchange", "InterlockedCompareStore", "InterlockedExchange",
+                                              "InterlockedMax", "InterlockedMin", "InterlockedOr", "InterlockedXor",
+                                              "GroupMemoryBarrier", "GroupMemoryBarrierWithGroupSync", "DeviceMemoryBarrier",
+                                              "DeviceMemoryBarrierWithGroupSync", "AllMemoryBarrier",
+                                              "AllMemoryBarrierWithGroupSync", "clip" };
+static const char* const HLSL_SEMANTIC[]  = { "POSITION", "NORMAL", "TANGENT", "BINORMAL", "COLOR", "TEXCOORD",
+                                              "BLENDINDICES", "BLENDWEIGHT", "PSIZE", "FOG", "DEPTH" };
+
+// scalar, vector and matrix types: float, half, uint4, float3x4, min16float2
+static int hlsl_type(const char* w, int n) {
+    static const char* const base[] = { "float", "half", "double", "int", "uint", "bool", "dword", "min16float",
+                                        "min10float", "min16int", "min12int", "min16uint" };
+    for (int b = 0; b < (int)(sizeof(base) / sizeof(base[0])); b++) {
+        int bl = (int)strlen(base[b]);
+        if (n < bl || memcmp(w, base[b], (size_t)bl) != 0) continue;
+        int p = bl;
+        if (p == n) return 1;
+        if (p < n && w[p] >= '1' && w[p] <= '4') {
+            p++;
+            if (p == n) return 1;
+            if (p + 2 == n && w[p] == 'x' && w[p + 1] >= '1' && w[p + 1] <= '4') return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// system values (SV_Target) and vertex semantics (TEXCOORD0): they name a pipeline slot, so they get the builtin color
+static int hlsl_semantic(const char* w, int n) {
+    if (n >= 3 && memcmp(w, "SV_", 3) == 0) return 1;
+    int d = n;
+    while (d > 0 && is_dig((unsigned char)w[d - 1])) d--;
+    return IN(w, d, HLSL_SEMANTIC);
+}
+
 static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) {
     int i = 0;
     int declarer = 0;
+    int hlsl = cpp == 5;                                // HLSL: its own keyword sets instead of C's
     int is_cxx = cpp == 1 || cpp == 2 || cpp == 4;     // C++ keywords and scopes (4: Objective-C++)
     int is_objc = cpp == 3 || cpp == 4;                 // message syntax and @-directives (4: Objective-C++)
     int objc_line = is_objc && len >= 2 && (s[0] == '-' || s[0] == '+') && s[1] == ' ';   // - (void)foo:(int)x
@@ -645,6 +715,7 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
         }
         if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
             int e = c_number_end(s, len, i);
+            if (hlsl && e < len && (s[e] == 'h' || s[e] == 'H')) e++;   // half-precision suffix: 1.0h
             if (e > i) { emit(o, SK_NUM, i, e); i = e; continue; }
         } else if (is_ident0(ch)) {
             int e = i;
@@ -653,13 +724,16 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
             const char* w = s + i;
             int scoped = i >= 2 && s[i - 1] == ':' && s[i - 2] == ':';
             int kind;
-            if (IN(w, wn, C_CONTROL) || ((is_cxx) && IN(w, wn, CPP_CONTROL))) kind = SK_KW;
-            else if (IN(w, wn, C_KEYWORDS) || ((is_cxx) && IN(w, wn, CPP_KEYWORDS))) kind = SK_CONST;
+            if (hlsl ? IN(w, wn, HLSL_CONTROL) : (IN(w, wn, C_CONTROL) || ((is_cxx) && IN(w, wn, CPP_CONTROL)))) kind = SK_KW;
+            else if (hlsl ? IN(w, wn, HLSL_KEYWORDS) : (IN(w, wn, C_KEYWORDS) || ((is_cxx) && IN(w, wn, CPP_KEYWORDS)))) kind = SK_CONST;
             else if (is_objc && IN(w, wn, OBJC_CONST)) kind = SK_CONST;
             else if (is_objc && IN(w, wn, OBJC_TYPES)) kind = SK_TY;
             else if (cpp == 2 && IN(w, wn, CUDA_QUAL)) kind = SK_CONST;
             else if (cpp == 2 && IN(w, wn, CUDA_TYPES)) kind = SK_TY;
             else if (cpp == 2 && IN(w, wn, CUDA_BUILTIN)) kind = SK_LIB;
+            else if (hlsl && hlsl_type(w, wn)) kind = SK_TY;
+            else if (hlsl && IN(w, wn, HLSL_TYPES)) kind = SK_TY;
+            else if (hlsl && (hlsl_semantic(w, wn) || IN(w, wn, HLSL_INTRINSIC))) kind = SK_LIB;
             else if ((wn >= 2 && w[wn - 2] == '_' && w[wn - 1] == 't') || declarer) kind = SK_TY;
             else {
                 int scope = 0;
@@ -694,7 +768,7 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
                 while (pv >= 0 && is_space((unsigned char)s[pv])) pv--;
                 if (pv >= 0 && s[pv] == ')') objc_decl = 0;
             }
-            declarer = IN(w, wn, C_DECLARERS) || ((is_cxx) && IN(w, wn, CPP_DECLARERS));
+            declarer = hlsl ? IN(w, wn, HLSL_DECLARERS) : (IN(w, wn, C_DECLARERS) || ((is_cxx) && IN(w, wn, CPP_DECLARERS)));
             emit(o, kind, i, e);
             i = e;
             continue;
@@ -5287,6 +5361,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_OBJCPP: lex_c(out, line, len, st, 4);   break;
         case SYN_MAKE:   lex_mk(out, line, len, st);     break;
         case SYN_CMAKE:  lex_cmake(out, line, len, st);  break;
+        case SYN_HLSL:   lex_c(out, line, len, st, 5);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
