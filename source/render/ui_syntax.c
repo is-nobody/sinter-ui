@@ -66,6 +66,8 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "make") || ieq(name, len, "makefile") || ieq(name, len, "mk") || ieq(name, len, "mak")) return SYN_MAKE;
     if (ieq(name, len, "cmake")) return SYN_CMAKE;
     if (ieq(name, len, "hlsl") || ieq(name, len, "hlsli") || ieq(name, len, "fx") || ieq(name, len, "fxh")) return SYN_HLSL;
+    if (ieq(name, len, "glsl") || ieq(name, len, "vert") || ieq(name, len, "frag") || ieq(name, len, "geom") ||
+        ieq(name, len, "comp") || ieq(name, len, "tesc") || ieq(name, len, "tese")) return SYN_GLSL;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -610,10 +612,65 @@ static int hlsl_semantic(const char* w, int n) {
     return IN(w, d, HLSL_SEMANTIC);
 }
 
+// GLSL (lex_c with cpp == 6): C-style syntax with GLSL qualifiers, vector/matrix and sampler types, gl_ builtins
+static const char* const GLSL_CONTROL[]   = { "break", "case", "continue", "default", "discard", "do", "else", "for",
+                                              "if", "return", "switch", "while" };
+static const char* const GLSL_KEYWORDS[]  = { "const", "uniform", "in", "out", "inout", "buffer", "shared", "flat", "smooth",
+                                              "noperspective", "centroid", "sample", "patch", "precision", "highp", "mediump",
+                                              "lowp", "invariant", "precise", "coherent", "volatile", "restrict", "readonly",
+                                              "writeonly", "attribute", "varying", "subroutine", "layout", "true", "false",
+                                              "struct" };
+static const char* const GLSL_DECLARERS[] = { "struct" };
+static const char* const GLSL_SCALAR[]    = { "void", "bool", "int", "uint", "float", "double" };
+static const char* const GLSL_RESOURCE[]  = { "sampler1D", "sampler2D", "sampler3D", "samplerCube", "sampler1DArray",
+                                              "sampler2DArray", "samplerCubeArray", "sampler2DRect", "sampler2DMS",
+                                              "sampler2DMSArray", "samplerBuffer", "sampler1DShadow", "sampler2DShadow",
+                                              "samplerCubeShadow", "sampler2DArrayShadow", "image1D", "image2D", "image3D",
+                                              "imageCube", "image1DArray", "image2DArray", "imageBuffer", "atomic_uint" };
+static const char* const GLSL_INTRINSIC[] = { "radians", "degrees", "sin", "cos", "tan", "asin", "acos", "atan", "sinh",
+                                              "cosh", "tanh", "pow", "exp", "log", "exp2", "log2", "sqrt", "inversesqrt",
+                                              "abs", "sign", "floor", "trunc", "round", "roundEven", "ceil", "fract", "mod",
+                                              "modf", "min", "max", "clamp", "mix", "step", "smoothstep", "isnan", "isinf",
+                                              "floatBitsToInt", "floatBitsToUint", "intBitsToFloat", "uintBitsToFloat",
+                                              "fma", "frexp", "ldexp", "length", "distance", "dot", "cross", "normalize",
+                                              "faceforward", "reflect", "refract", "matrixCompMult", "outerProduct",
+                                              "transpose", "determinant", "inverse", "lessThan", "lessThanEqual",
+                                              "greaterThan", "greaterThanEqual", "equal", "notEqual", "any", "all", "not",
+                                              "texture", "textureLod", "textureGrad", "textureOffset", "texelFetch",
+                                              "textureSize", "textureGather", "texture2D", "imageLoad", "imageStore",
+                                              "imageSize", "atomicAdd", "atomicMin", "atomicMax", "atomicAnd", "atomicOr",
+                                              "atomicXor", "atomicExchange", "atomicCompSwap", "barrier", "memoryBarrier",
+                                              "groupMemoryBarrier", "memoryBarrierShared", "dFdx", "dFdy", "fwidth",
+                                              "emitVertex", "endPrimitive" };
+
+// vec2..vec4, ivec/uvec/bvec/dvec, mat2..mat4, mat2x3, dmat4 ...
+static int glsl_vec_mat(const char* w, int n) {
+    static const char* const pre[] = { "dmat", "mat", "dvec", "ivec", "uvec", "bvec", "vec" };
+    for (int b = 0; b < (int)(sizeof(pre) / sizeof(pre[0])); b++) {
+        int pl = (int)strlen(pre[b]);
+        if (n <= pl || memcmp(w, pre[b], (size_t)pl) != 0) continue;
+        int p = pl;
+        if (!(w[p] >= '2' && w[p] <= '4')) return 0;
+        p++;
+        if (p == n) return 1;
+        if (p + 2 == n && w[p] == 'x' && w[p + 1] >= '2' && w[p + 1] <= '4' && pre[b][pl - 1] == 't') return 1;
+        return 0;
+    }
+    return 0;
+}
+
+// sampler and image types, plus the integer (isampler, uimage) variants
+static int glsl_resource(const char* w, int n) {
+    if (IN(w, n, GLSL_RESOURCE)) return 1;
+    if (n > 1 && (w[0] == 'i' || w[0] == 'u')) return IN(w + 1, n - 1, GLSL_RESOURCE);
+    return 0;
+}
+
 static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) {
     int i = 0;
     int declarer = 0;
     int hlsl = cpp == 5;                                // HLSL: its own keyword sets instead of C's
+    int glsl = cpp == 6;                                // GLSL: likewise
     int is_cxx = cpp == 1 || cpp == 2 || cpp == 4;     // C++ keywords and scopes (4: Objective-C++)
     int is_objc = cpp == 3 || cpp == 4;                 // message syntax and @-directives (4: Objective-C++)
     int objc_line = is_objc && len >= 2 && (s[0] == '-' || s[0] == '+') && s[1] == ' ';   // - (void)foo:(int)x
@@ -724,8 +781,8 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
             const char* w = s + i;
             int scoped = i >= 2 && s[i - 1] == ':' && s[i - 2] == ':';
             int kind;
-            if (hlsl ? IN(w, wn, HLSL_CONTROL) : (IN(w, wn, C_CONTROL) || ((is_cxx) && IN(w, wn, CPP_CONTROL)))) kind = SK_KW;
-            else if (hlsl ? IN(w, wn, HLSL_KEYWORDS) : (IN(w, wn, C_KEYWORDS) || ((is_cxx) && IN(w, wn, CPP_KEYWORDS)))) kind = SK_CONST;
+            if (glsl ? IN(w, wn, GLSL_CONTROL) : hlsl ? IN(w, wn, HLSL_CONTROL) : (IN(w, wn, C_CONTROL) || ((is_cxx) && IN(w, wn, CPP_CONTROL)))) kind = SK_KW;
+            else if (glsl ? IN(w, wn, GLSL_KEYWORDS) : hlsl ? IN(w, wn, HLSL_KEYWORDS) : (IN(w, wn, C_KEYWORDS) || ((is_cxx) && IN(w, wn, CPP_KEYWORDS)))) kind = SK_CONST;
             else if (is_objc && IN(w, wn, OBJC_CONST)) kind = SK_CONST;
             else if (is_objc && IN(w, wn, OBJC_TYPES)) kind = SK_TY;
             else if (cpp == 2 && IN(w, wn, CUDA_QUAL)) kind = SK_CONST;
@@ -734,6 +791,8 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
             else if (hlsl && hlsl_type(w, wn)) kind = SK_TY;
             else if (hlsl && IN(w, wn, HLSL_TYPES)) kind = SK_TY;
             else if (hlsl && (hlsl_semantic(w, wn) || IN(w, wn, HLSL_INTRINSIC))) kind = SK_LIB;
+            else if (glsl && (glsl_vec_mat(w, wn) || IN(w, wn, GLSL_SCALAR) || glsl_resource(w, wn))) kind = SK_TY;
+            else if (glsl && ((wn >= 3 && memcmp(w, "gl_", 3) == 0) || IN(w, wn, GLSL_INTRINSIC))) kind = SK_LIB;
             else if ((wn >= 2 && w[wn - 2] == '_' && w[wn - 1] == 't') || declarer) kind = SK_TY;
             else {
                 int scope = 0;
@@ -768,7 +827,7 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
                 while (pv >= 0 && is_space((unsigned char)s[pv])) pv--;
                 if (pv >= 0 && s[pv] == ')') objc_decl = 0;
             }
-            declarer = hlsl ? IN(w, wn, HLSL_DECLARERS) : (IN(w, wn, C_DECLARERS) || ((is_cxx) && IN(w, wn, CPP_DECLARERS)));
+            declarer = glsl ? IN(w, wn, GLSL_DECLARERS) : hlsl ? IN(w, wn, HLSL_DECLARERS) : (IN(w, wn, C_DECLARERS) || ((is_cxx) && IN(w, wn, CPP_DECLARERS)));
             emit(o, kind, i, e);
             i = e;
             continue;
@@ -5362,6 +5421,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_MAKE:   lex_mk(out, line, len, st);     break;
         case SYN_CMAKE:  lex_cmake(out, line, len, st);  break;
         case SYN_HLSL:   lex_c(out, line, len, st, 5);   break;
+        case SYN_GLSL:   lex_c(out, line, len, st, 6);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
