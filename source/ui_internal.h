@@ -528,6 +528,7 @@ typedef struct UiContext {
     int       tb_hot;           // hovered titlebar button: 0 none, 1 min, 2 max, 3 close
     int       tb_active;        // pressed titlebar button, same encoding
     UiTween   tb_hover[3];      // hover fade per button: 0 min, 1 max, 2 close
+    UiTween   tb_press[3];      // press dip per button: 0 min, 1 max, 2 close
 
     Widget* pool;               // bump-allocated widget storage for this frame
     int     pool_cap;           // allocated capacity of the widget pool

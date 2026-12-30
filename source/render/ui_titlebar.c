@@ -6,6 +6,8 @@
 #include "ui_render.h"
 #include "ui_text.h"
 #include "ui_window.h"
+#include "ui_layer.h"
+#include <stdlib.h>
 #include <string.h>
 
 // draws the window title inside [region_left, region_right], truncating with "..." as needed
@@ -92,11 +94,74 @@ static uint32_t tb_mix(uint32_t a, uint32_t b, float t) {
     return out;
 }
 
-// true while a titlebar button's hover fade is still easing
+// press dip, same timing and depth as the menubar label press
+#define TB_PRESS_SEC 0.15f                   // press dip in or out, seconds
+#define TB_PRESS_DIP 0.10f                   // scale lost at full press
+
+// scratch pixels for a pressed button, grown on demand
+static uint32_t* tb_press_px  = NULL;
+static int       tb_press_cap = 0;
+
+// paints one button's background and glyph, centred on (cx, cy) in the current target
+static void paint_tb_button(UiContext* ctx, int id, int bx, int by, int sz,
+                            int cx, int cy, uint32_t fg, uint32_t bg) {
+    if (bg != UI_C_TB_BG)
+        ui_painter_fill_round(bx, by, sz, sz, 6, bg);
+
+    if (id == 1) {                                   // minimize: 10x1 pixel line
+        ui_painter_fill_rect(cx - 5, cy, 10, 1, fg);
+    } else if (id == 2) {                            // maximize / restore / fullscreen
+        // fullscreen and maximize share the same "restore" glyph
+        bool maxed = ctx->window &&
+                     (ui_window_is_maximized(ctx->window) ||
+                      ui_window_is_fullscreen(ctx->window));
+        if (!maxed) {
+            // 9x9 pixel outline, 1px stroke, no aa
+            ui_painter_stroke_rect(cx - 4, cy - 4, 9, 9, fg);
+        } else {
+            // two overlapping 8x8 outlines; the rear one is punched out
+            // where the front one overlaps so the stroke weight stays 1px
+            ui_painter_stroke_rect(cx - 3, cy - 4, 8, 8, fg);   // rear
+            ui_painter_fill_rect(cx - 5, cy - 2, 8, 8, bg);     // erase front footprint
+            ui_painter_stroke_rect(cx - 5, cy - 2, 8, 8, fg);   // front
+        }
+    } else {                                         // close: 9-pixel diagonals, no aa
+        // blit a precomputed 9x9 coverage blob in one pass per row
+        blit_close_x_shared(cx - 4, cy - 4, fg);
+    }
+}
+
+// paints a pressed button shrunk about its centre: draw it offscreen, then scale it
+static void paint_tb_button_pressed(UiContext* ctx, int id, int bx, int by, int sz,
+                                    uint32_t fg, uint32_t bg, float press) {
+    size_t need = (size_t)sz * (size_t)sz;
+    if ((int)need > tb_press_cap) {
+        uint32_t* px = (uint32_t*)realloc(tb_press_px, need * sizeof(uint32_t));
+        if (!px) {                                   // oom: draw without the dip
+            paint_tb_button(ctx, id, bx, by, sz, bx + sz / 2, by + sz / 2, fg, bg);
+            return;
+        }
+        tb_press_px  = px;
+        tb_press_cap = (int)need;
+    }
+
+    ui_painter_target_begin(tb_press_px, sz, sz);
+    ui_painter_fill_rect(0, 0, sz, sz, UI_C_TB_BG);  // match the titlebar behind the button
+    paint_tb_button(ctx, id, 0, 0, sz, sz / 2, sz / 2, fg, bg);
+    ui_painter_target_end();
+
+    float s  = 1.0f - TB_PRESS_DIP * press;
+    float cx = bx + sz * 0.5f;
+    float cy = by + sz * 0.5f;
+    ui_layer_draw(tb_press_px, 0, bx, by, sz, sz, 6.0f, cx, cy, s, 0.0f, 1.0f);
+}
+
+// true while a titlebar button's hover fade or press dip is still easing
 bool ui_titlebar_animating(UiContext* ctx) {
     if (!ctx->custom_chrome) return false;
     for (int i = 0; i < 3; i++)
-        if (ctx->tb_hover[i].v != ctx->tb_hover[i].to) return true;
+        if (ctx->tb_hover[i].v != ctx->tb_hover[i].to ||
+            ctx->tb_press[i].v != ctx->tb_press[i].to) return true;
     return false;
 }
 
@@ -104,7 +169,8 @@ bool ui_titlebar_animating(UiContext* ctx) {
 void ui_titlebar_tick(UiContext* ctx) {
     if (!ui_titlebar_animating(ctx)) return;
     for (int i = 0; i < 3; i++) {
-        if (ctx->tb_hover[i].v == ctx->tb_hover[i].to) continue;
+        if (ctx->tb_hover[i].v == ctx->tb_hover[i].to &&
+            ctx->tb_press[i].v == ctx->tb_press[i].to) continue;
         int x, y, w, h;
         if (ui_titlebar_button_rect(ctx, i + 1, &x, &y, &w, &h))
             ui_overlay_damage_add(ctx, x, y, w, h);
@@ -139,43 +205,23 @@ void ui_render_titlebar(UiContext* ctx) {
         int id = i + 1;                                  // 1 min, 2 max, 3 close
         int bx = xs[i];
 
-        // hover eases in and out; a press still snaps to the pressed look
+        // hover eases in and out; the press dip eases in on press and back on release
         UiTween* ht = &ctx->tb_hover[i];
         ui_tween_step(ht, ctx->tb_hot == id ? 1.0f : 0.0f, MENU_HOVER_SEC, now);
+        UiTween* pt = &ctx->tb_press[i];
+        ui_tween_step(pt, ctx->tb_active == id ? 1.0f : 0.0f, TB_PRESS_SEC, now);
+
         uint32_t fg = tb_mix(UI_C_TB_BTN, 0xFFFFFFFFu, ht->v);     // icon brightens
         uint32_t bg = tb_mix(UI_C_TB_BG, UI_C_TB_BTN_HOV, ht->v);  // background fades in
         if (ctx->tb_active == id) {
             bg = UI_C_TB_BTN_ACT;
             fg = 0xFFFFFFFFu;
         }
-        if (bg != UI_C_TB_BG)
-            ui_painter_fill_round(bx, by, sz, sz, 6, bg);
 
-        int cx = bx + sz / 2;
-        int cy = by + sz / 2;
-
-        // erase color for the restore notch; always matches the button background above
-
-        if (id == 1) {                                   // minimize: 10x1 pixel line
-            ui_painter_fill_rect(cx - 5, cy, 10, 1, fg);
-        } else if (id == 2) {                            // maximize / restore / fullscreen
-            // fullscreen and maximize share the same "restore" glyph
-            bool maxed = ctx->window &&
-                         (ui_window_is_maximized(ctx->window) ||
-                          ui_window_is_fullscreen(ctx->window));
-            if (!maxed) {
-                // 9x9 pixel outline, 1px stroke, no aa
-                ui_painter_stroke_rect(cx - 4, cy - 4, 9, 9, fg);
-            } else {
-                // two overlapping 8x8 outlines; the rear one is punched out
-                // where the front one overlaps so the stroke weight stays 1px
-                ui_painter_stroke_rect(cx - 3, cy - 4, 8, 8, fg);   // rear
-                ui_painter_fill_rect(cx - 5, cy - 2, 8, 8, bg);     // erase front footprint
-                ui_painter_stroke_rect(cx - 5, cy - 2, 8, 8, fg);   // front
-            }
-        } else {                                         // close: 9-pixel diagonals, no aa
-            // blit a precomputed 9x9 coverage blob in one pass per row
-            blit_close_x_shared(cx - 4, cy - 4, fg);
+        if (pt->v > 0.0f) {                              // mid-press or easing out of one
+            paint_tb_button_pressed(ctx, id, bx, by, sz, fg, bg, pt->v);
+        } else {
+            paint_tb_button(ctx, id, bx, by, sz, bx + sz / 2, by + sz / 2, fg, bg);
         }
     }
 
