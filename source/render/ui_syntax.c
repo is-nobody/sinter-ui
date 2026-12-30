@@ -74,6 +74,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "xml") || ieq(name, len, "xsd") || ieq(name, len, "xsl") || ieq(name, len, "svg")) return SYN_XML;
     if (ieq(name, len, "yaml") || ieq(name, len, "yml")) return SYN_YAML;
     if (ieq(name, len, "toml")) return SYN_TOML;
+    if (ieq(name, len, "dockerfile") || ieq(name, len, "docker") || ieq(name, len, "containerfile")) return SYN_DOCKERFILE;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -6185,6 +6186,138 @@ static void lex_toml(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Dockerfile
+static const char* const DF_INSTR[] = { "from", "run", "cmd", "label", "maintainer", "expose", "env", "add", "copy",
+                                        "entrypoint", "volume", "user", "workdir", "arg", "onbuild", "stopsignal",
+                                        "healthcheck", "shell" };
+
+static int df_is_instr(const char* w, int n) {
+    for (int i = 0; i < (int)(sizeof(DF_INSTR) / sizeof(DF_INSTR[0])); i++) if (ieq(w, n, DF_INSTR[i])) return 1;
+    return 0;
+}
+
+// $name or ${...} at i: the end, or -1
+static int df_var_end(const char* s, int len, int i) {
+    if (i + 1 >= len) return -1;
+    if (s[i + 1] == '{') {
+        int k = i + 2;
+        while (k < len && s[k] != '}') k++;
+        return k < len ? k + 1 : -1;
+    }
+    if (is_ident0((unsigned char)s[i + 1])) {
+        int k = i + 1;
+        while (k < len && is_word((unsigned char)s[k])) k++;
+        return k;
+    }
+    return -1;
+}
+
+// a quoted argument [i, e): double quotes expand $variables and take backslash escapes
+static void df_string(SynRunList* o, const char* s, int len, int i, int e, int dq) {
+    int seg = i;
+    int k = i + 1;
+    while (k < e - 1) {
+        if (dq && s[k] == '\\' && k + 1 < e - 1) {
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        if (dq && s[k] == '$') {
+            int v = df_var_end(s, len, k);
+            if (v > 0 && v <= e - 1) {
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_VAR, k, v);
+                k = v;
+                seg = v;
+                continue;
+            }
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, e);
+}
+
+// the arguments of an instruction from i; a trailing backslash sets st->cont
+static void df_args(SynRunList* o, const char* s, int len, SynState* st, int i) {
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch)) { i++; continue; }
+        if (ch == '\\') {
+            int p = i + 1;
+            while (p < len && is_space((unsigned char)s[p])) p++;
+            if (p == len) { emit(o, SK_ESC, i, len); st->cont = 1; return; }   // line continues below
+            emit(o, SK_ESC, i, i + 2);
+            i += 2;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            int k = i + 1;
+            while (k < len && s[k] != ch) {
+                if (ch == '"' && s[k] == '\\') k++;
+                k++;
+            }
+            int e = k < len ? k + 1 : len;
+            df_string(o, s, len, i, e, ch == '"');
+            i = e;
+            continue;
+        }
+        if (ch == '$') {
+            int v = df_var_end(s, len, i);
+            if (v > 0) { emit(o, SK_VAR, i, v); i = v; continue; }
+            i++;
+            continue;
+        }
+        if (ch == '-' && i + 1 < len && s[i + 1] == '-' && (i == 0 || is_space((unsigned char)s[i - 1]))) {
+            int e = i + 2;                             // --from=build
+            while (e < len && !is_space((unsigned char)s[e]) && s[e] != '=') e++;
+            emit(o, SK_OPT, i, e);
+            i = e;
+            continue;
+        }
+        if ((ch == '&' && i + 1 < len && s[i + 1] == '&') || (ch == '|' && i + 1 < len && s[i + 1] == '|')) {
+            emit(o, SK_LIB, i, i + 2);                 // shell chaining in RUN
+            i += 2;
+            continue;
+        }
+        if (ch == '|' || ch == ';') { emit(o, SK_LIB, i, i + 1); i++; continue; }
+        int e = i;
+        while (e < len && !is_space((unsigned char)s[e]) && !strchr("\"'$\\&|;", s[e] ? s[e] : '\n')) e++;
+        if (e == i) e = i + 1;
+        if (e - i == 2 && ieq(s + i, 2, "as")) emit(o, SK_KW, i, e);   // FROM image AS stage
+        i = e;
+    }
+}
+
+static void lex_dockerfile(SynRunList* o, const char* s, int len, SynState* st) {
+    int ind = 0;
+    while (ind < len && is_space((unsigned char)s[ind])) ind++;
+    if (st->cont) {                                    // the arguments continue from the line above
+        if (ind < len && s[ind] == '#') { emit(o, SK_COM, ind, len); st->cont = 1; return; }
+        st->cont = 0;
+        if (ind == len) { st->cont = 1; return; }      // blank lines do not end a continuation
+        df_args(o, s, len, st, ind);
+        return;
+    }
+    st->cont = 0;
+    if (ind == len) return;
+    if (s[ind] == '#') {
+        // parser directive: "# syntax=..." or "# escape=..."; anything else is a comment
+        int q = ind + 1;
+        while (q < len && is_space((unsigned char)s[q])) q++;
+        int w = q;
+        while (q < len && (isalpha((unsigned char)s[q]) || s[q] == '_')) q++;
+        if (q > w && q < len && s[q] == '=') emit(o, SK_PP, ind, len);
+        else emit(o, SK_COM, ind, len);
+        return;
+    }
+    int e = ind;
+    while (e < len && !is_space((unsigned char)s[e])) e++;
+    emit(o, df_is_instr(s + ind, e - ind) ? SK_KW : SK_BAD, ind, e);
+    df_args(o, s, len, st, e);
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -6218,6 +6351,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_XML:    lex_html(out, line, len, st, 1); break;
         case SYN_YAML:   lex_yaml(out, line, len, st);   break;
         case SYN_TOML:   lex_toml(out, line, len, st);   break;
+        case SYN_DOCKERFILE: lex_dockerfile(out, line, len, st); break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
