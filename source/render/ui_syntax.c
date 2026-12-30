@@ -71,6 +71,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "json") || ieq(name, len, "jsonc")) return SYN_JSON;
     if (ieq(name, len, "css")) return SYN_CSS;
     if (ieq(name, len, "html") || ieq(name, len, "htm") || ieq(name, len, "xhtml")) return SYN_HTML;
+    if (ieq(name, len, "xml") || ieq(name, len, "xsd") || ieq(name, len, "xsl") || ieq(name, len, "svg")) return SYN_XML;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -5738,9 +5739,16 @@ static int html_in_tag(SynRunList* o, const char* s, int len, SynState* st, int 
     return len;
 }
 
-static void lex_html(SynRunList* o, const char* s, int len, SynState* st) {
+static void lex_html(SynRunList* o, const char* s, int len, SynState* st, int xml) {
     int i = 0;
-    if (st->block) {                                  // inside <!-- ... --> from an earlier line
+    if (st->block == 2) {                              // inside <![CDATA[ ... ]]> from an earlier line (XML)
+        int end = -1;
+        for (int k = 0; k + 2 < len; k++) if (s[k] == ']' && s[k + 1] == ']' && s[k + 2] == '>') { end = k; break; }
+        if (end < 0) { emit(o, SK_STR, 0, len); return; }
+        emit(o, SK_STR, 0, end + 3);
+        i = end + 3;
+        st->block = 0;
+    } else if (st->block) {                            // inside <!-- ... --> from an earlier line
         int end = -1;
         for (int k = 0; k + 2 < len; k++) if (s[k] == '-' && s[k + 1] == '-' && s[k + 2] == '>') { end = k; break; }
         if (end < 0) { emit(o, SK_COM, 0, len); return; }
@@ -5755,6 +5763,22 @@ static void lex_html(SynRunList* o, const char* s, int len, SynState* st) {
         }
         int ch = (unsigned char)s[i];
         if (ch == '<') {
+            if (xml && i + 9 <= len && memcmp(s + i, "<![CDATA[", 9) == 0) {              // <![CDATA[ raw text ]]>
+                int end = -1;
+                for (int k = i + 9; k + 2 < len; k++) if (s[k] == ']' && s[k + 1] == ']' && s[k + 2] == '>') { end = k; break; }
+                if (end < 0) { emit(o, SK_STR, i, len); st->block = 2; return; }
+                emit(o, SK_STR, i, end + 3);
+                i = end + 3;
+                continue;
+            }
+            if (xml && i + 1 < len && s[i + 1] == '?') {                                  // <?xml version="1.0"?>
+                int e = i + 2;
+                while (e + 1 < len && !(s[e] == '?' && s[e + 1] == '>')) e++;
+                int stop = (e + 1 < len) ? e + 2 : len;
+                emit(o, SK_PP, i, stop);
+                i = stop;
+                continue;
+            }
             if (i + 3 < len && s[i + 1] == '!' && s[i + 2] == '-' && s[i + 3] == '-') {   // <!-- comment
                 int end = -1;
                 for (int k = i + 4; k + 2 < len; k++) if (s[k] == '-' && s[k + 1] == '-' && s[k + 2] == '>') { end = k; break; }
@@ -5820,7 +5844,8 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_GLSL:   lex_c(out, line, len, st, 6);   break;
         case SYN_JSON:   lex_json(out, line, len, st);   break;
         case SYN_CSS:    lex_css(out, line, len, st);    break;
-        case SYN_HTML:   lex_html(out, line, len, st);   break;
+        case SYN_HTML:   lex_html(out, line, len, st, 0); break;
+        case SYN_XML:    lex_html(out, line, len, st, 1); break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
