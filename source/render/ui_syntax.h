@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // languages a text area can highlight; SYN_NONE draws plain text
-enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP, SYN_DART, SYN_KOTLIN, SYN_SWIFT, SYN_OBJC, SYN_OBJCPP, SYN_MAKE, SYN_CMAKE, SYN_HLSL, SYN_GLSL, SYN_JSON, SYN_CSS, SYN_HTML, SYN_XML, SYN_YAML, SYN_TOML, SYN_DOCKERFILE, SYN_MARKDOWN };
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_SHELL, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP, SYN_DART, SYN_KOTLIN, SYN_SWIFT, SYN_OBJC, SYN_OBJCPP, SYN_MAKE, SYN_CMAKE, SYN_HLSL, SYN_GLSL, SYN_JSON, SYN_CSS, SYN_HTML, SYN_XML, SYN_YAML, SYN_TOML, SYN_DOCKERFILE, SYN_MARKDOWN };
 
 // token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
 enum {
@@ -19,17 +19,17 @@ enum {
 };
 
 #define SYN_STACK_MAX    32   // open brackets tracked per line chain
-#define SYN_HEREDOC_MAX  64   // longest bash heredoc tag remembered
+#define SYN_HEREDOC_MAX  64   // longest shell heredoc tag remembered
 
 // lexer state carried from one line to the next
 typedef struct {
     uint8_t stack[SYN_STACK_MAX];   // expected closing brackets, innermost last
     uint8_t depth;                  // number of entries in stack
     uint8_t block;                  // C/C++: inside a block comment
-    uint8_t quote;                  // bash: open string quote, 0 when none
-    uint8_t cont;                   // bash: line ends with a backslash
-    uint8_t heredoc;                // bash: inside a heredoc body
-    uint8_t heredoc_dash;           // bash: <<- heredoc, leading tabs ignored
+    uint8_t quote;                  // shell: open string quote, 0 when none
+    uint8_t cont;                   // shell: line ends with a backslash
+    uint8_t heredoc;                // shell: inside a heredoc body
+    uint8_t heredoc_dash;           // shell: <<- heredoc, leading tabs ignored
     uint8_t heredoc_len;            // bytes used in heredoc_tag
     uint8_t js_value;               // JavaScript: last token ends a value, so '/' is division
     uint8_t py_flags;               // Python: raw (1) / f-string (2) flags of an open triple-quoted string
@@ -63,6 +63,8 @@ typedef struct {
     uint8_t md_fence;               // Markdown: fence character (` or ~) of the open fenced code block, 0 when none
     uint8_t md_fence_len;           // Markdown: length of the opening fence
     uint8_t md_lang;                // Markdown: language of the open fence, SYN_NONE for plain text
+    uint8_t sh_quoted;              // shell: the open heredoc's tag was quoted, so its body is not expanded
+    uint8_t sh_case;                // shell: 1 in a case statement's pattern list, 2 in an arm body, 0 outside
     char    heredoc_tag[SYN_HEREDOC_MAX];
 } SynState;
 

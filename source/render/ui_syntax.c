@@ -46,8 +46,8 @@ static int ieq(const char* a, int alen, const char* b) {
 int syn_lang_from_name(const char* name, int len) {
     if (!name || len <= 0) return SYN_NONE;
     if (ieq(name, len, "sinter")) return SYN_SINTER;
-    if (ieq(name, len, "bash") || ieq(name, len, "sh") ||
-        ieq(name, len, "shell") || ieq(name, len, "zsh")) return SYN_BASH;
+    if (ieq(name, len, "shell") || ieq(name, len, "bash") || ieq(name, len, "sh") ||
+        ieq(name, len, "zsh")) return SYN_SHELL;
     if (ieq(name, len, "c") || ieq(name, len, "h")) return SYN_C;
     if (ieq(name, len, "js") || ieq(name, len, "javascript") || ieq(name, len, "mjs") ||
         ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
@@ -844,17 +844,18 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
     }
 }
 
-// bash
-static const char* const BASH_KW[] = { "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
+// shell
+static const char* const SHELL_KW[] = { "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
                                        "case", "esac", "in", "select", "function", "time", "coproc" };
-static const char* const BASH_CMD_AFTER[] = { "if", "then", "elif", "else", "while", "until", "do", "time" };
+static const char* const SHELL_CTL[] = { "return", "break", "continue", "exit" };
+static const char* const SHELL_CMD_AFTER[] = { "if", "then", "elif", "else", "while", "until", "do", "time" };
 
-static int bash_word_char(int c) {
+static int shell_word_char(int c) {
     return !(is_space(c) || in_set(c, "\"'`$;|&<>(){}[]#\\=")) && c != 0;
 }
 
-// BASH_EXPAND at '$'; returns end or -1
-static int bash_expand_end(const char* s, int len, int i) {
+// SHELL_EXPAND at '$'; returns end or -1
+static int shell_expand_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return -1;
     int c = (unsigned char)s[p];
@@ -870,8 +871,8 @@ static int bash_expand_end(const char* s, int len, int i) {
     return -1;
 }
 
-// BASH_FLAG: --(?=\s|$) | --?[A-Za-z][\w.+-]*(=[^\s"'`;|&()<>]*)? ; returns end or -1
-static int bash_flag_end(const char* s, int len, int i) {
+// SHELL_FLAG: --(?=\s|$) | --?[A-Za-z][\w.+-]*(=[^\s"'`;|&()<>]*)? ; returns end or -1
+static int shell_flag_end(const char* s, int len, int i) {
     if (i + 1 < len && s[i + 1] == '-' && (i + 2 >= len || is_space((unsigned char)s[i + 2]))) return i + 2;
     int p = i + 1;
     if (p < len && s[p] == '-') p++;
@@ -885,14 +886,15 @@ static int bash_flag_end(const char* s, int len, int i) {
     return p;
 }
 
-// BASH_HEREDOC: <<(-?)\s*(['"]?)([A-Za-z_]\w*)\2 at i; returns end or -1
-static int bash_heredoc(const char* s, int len, int i, int* dash, const char** tag, int* tag_len) {
+// SHELL_HEREDOC: <<(-?)\s*(['"]?)([A-Za-z_]\w*)\2 at i; returns end or -1
+static int shell_heredoc(const char* s, int len, int i, int* dash, const char** tag, int* tag_len, int* quoted) {
     int p = i + 2;
     *dash = 0;
     if (p < len && s[p] == '-') { *dash = 1; p++; }
     while (p < len && is_space((unsigned char)s[p])) p++;
     int qc = 0;
     if (p < len && (s[p] == '\'' || s[p] == '"')) { qc = s[p]; p++; }
+    *quoted = qc != 0;
     if (!(p < len && is_ident0((unsigned char)s[p]))) return -1;
     int ts = p;
     int te = ident_end(s, len, p);
@@ -906,8 +908,51 @@ static int bash_heredoc(const char* s, int len, int i, int* dash, const char** t
     return p;
 }
 
-// bash string rule; returns the end offset
-static int lex_bash_string(SynRunList* o, const char* s, int len, int start, int quote, int inside, SynState* st) {
+// $(( ... )) at i: numbers, variables and operators are colored inside it; returns the end (the rest of the line when unclosed)
+static int shell_arith(SynRunList* o, const char* s, int len, int i, SynState* st) {
+    bracket(o, st, '(', 1, 0, i + 1);
+    bracket(o, st, '(', 1, 0, i + 2);
+    int p = i + 3;
+    int depth = 0;
+    while (p < len) {
+        int c = (unsigned char)s[p];
+        if (is_space(c)) { p++; continue; }
+        if (c == '(') { bracket(o, st, '(', 1, 0, p); depth++; p++; continue; }
+        if (c == ')') {
+            if (depth == 0 && p + 1 < len && s[p + 1] == ')') {
+                bracket(o, st, ')', 1, 0, p);
+                bracket(o, st, ')', 1, 0, p + 1);
+                return p + 2;
+            }
+            if (depth > 0) depth--;
+            bracket(o, st, ')', 1, 0, p);
+            p++;
+            continue;
+        }
+        if (c == '$') {
+            int e = shell_expand_end(s, len, p);
+            if (e > p) { emit(o, SK_VAR, p, e); p = e; continue; }
+        }
+        if (is_dig(c)) {
+            int e = p;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            emit(o, SK_NUM, p, e);
+            p = e;
+            continue;
+        }
+        if (is_ident0(c)) {
+            int e = p;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            emit(o, SK_VAR, p, e);
+            p = e;
+            continue;
+        }
+        p++;
+    }
+    return len;
+}
+// shell string rule; returns the end offset
+static int lex_shell_string(SynRunList* o, const char* s, int len, int start, int quote, int inside, SynState* st) {
     int seg = start;
     int i = inside ? start : start + 1;
     while (i < len) {
@@ -921,7 +966,7 @@ static int lex_bash_string(SynRunList* o, const char* s, int len, int start, int
                 continue;
             }
             if (c == '$') {
-                int e = bash_expand_end(s, len, i);
+                int e = shell_expand_end(s, len, i);
                 if (e > i) {
                     emit(o, SK_STR, seg, i);
                     emit(o, SK_INTERP, i, e);
@@ -943,7 +988,34 @@ static int lex_bash_string(SynRunList* o, const char* s, int len, int start, int
     return len;
 }
 
-static void lex_bash(SynRunList* o, const char* s, int len, SynState* st) {
+// an unquoted heredoc body: $name, ${...} expansions and the escapes \$ \` \\ are colored
+static void shell_heredoc_body(SynRunList* o, const char* s, int len) {
+    int seg = 0;
+    int i = 0;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len && in_set((unsigned char)s[i + 1], "$`\\")) {
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, i + 2);
+            i += 2;
+            seg = i;
+            continue;
+        }
+        if (c == '$') {
+            int e = shell_expand_end(s, len, i);
+            if (e > i) {
+                emit(o, SK_STR, seg, i);
+                emit(o, SK_INTERP, i, e);
+                i = e;
+                seg = e;
+                continue;
+            }
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+}
+static void lex_shell(SynRunList* o, const char* s, int len, SynState* st) {
     if (st->heredoc) {
         int ts = 0;
         if (st->heredoc_dash) while (ts < len && s[ts] == '\t') ts++;
@@ -952,16 +1024,19 @@ static void lex_bash(SynRunList* o, const char* s, int len, SynState* st) {
             st->heredoc = 0;
             emit(o, SK_PP, 0, len);
         } else {
-            emit(o, SK_STR, 0, len);
+            if (st->sh_quoted) emit(o, SK_STR, 0, len);
+            else shell_heredoc_body(o, s, len);
         }
         return;
     }
 
     int i = 0;
     int command = !st->cont && !st->quote;
+    if (st->block == 1) command = 1;                 // inside `...` a command starts
     int name_next = 0;
+    int after_case = 0;
     st->cont = 0;
-    if (st->quote) i = lex_bash_string(o, s, len, 0, st->quote, 1, st);
+    if (st->quote) i = lex_shell_string(o, s, len, 0, st->quote, 1, st);
 
     while (i < len) {
         int ch = (unsigned char)s[i];
@@ -969,12 +1044,24 @@ static void lex_bash(SynRunList* o, const char* s, int len, SynState* st) {
 
         if (ch == '#' && word_start) { emit(o, SK_COM, i, len); return; }
         if (ch == '"' || ch == '\'') {
-            i = lex_bash_string(o, s, len, i, ch, 0, st);
+            i = lex_shell_string(o, s, len, i, ch, 0, st);
             command = 0;
             continue;
         }
+        if (ch == '$' && i + 2 < len && s[i + 1] == '(' && s[i + 2] == '(') {   // $((arithmetic))
+            i = shell_arith(o, s, len, i, st);
+            command = 0;
+            continue;
+        }
+        if (ch == '`') {                                 // `command substitution`
+            emit(o, SK_INTERP, i, i + 1);
+            st->block = st->block ? 0 : 1;
+            command = st->block;
+            i++;
+            continue;
+        }
         if (ch == '$') {
-            int e = bash_expand_end(s, len, i);
+            int e = shell_expand_end(s, len, i);
             if (e > i) { emit(o, SK_VAR, i, e); i = e; command = 0; continue; }
             i++;
             continue;
@@ -991,9 +1078,11 @@ static void lex_bash(SynRunList* o, const char* s, int len, SynState* st) {
             int dash = 0;
             const char* tag = NULL;
             int tag_len = 0;
-            int e = bash_heredoc(s, len, i, &dash, &tag, &tag_len);
+            int quoted = 0;
+            int e = shell_heredoc(s, len, i, &dash, &tag, &tag_len, &quoted);
             if (e > 0) {
                 st->heredoc = 1;
+                st->sh_quoted = (uint8_t)quoted;
                 st->heredoc_dash = (uint8_t)dash;
                 st->heredoc_len = (uint8_t)(tag_len < SYN_HEREDOC_MAX ? tag_len : SYN_HEREDOC_MAX - 1);
                 memcpy(st->heredoc_tag, tag, st->heredoc_len);
@@ -1004,42 +1093,55 @@ static void lex_bash(SynRunList* o, const char* s, int len, SynState* st) {
         if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
             int case_pattern = ch == ')' && !(st->depth && st->stack[st->depth - 1] == ')');
             bracket(o, st, ch, 1, 0, i);
+            if (ch == ')' && st->sh_case == 1) st->sh_case = 2;   // the pattern list ends, the arm body starts
             if (ch == '(' || case_pattern) command = 1;
             else if (ch == '{') command = i + 1 >= len || is_space((unsigned char)s[i + 1]);
             else command = 0;
             i++;
             continue;
         }
+        if (ch == ';' && i + 1 < len && s[i + 1] == ';' && st->sh_case == 2) {   // ;; ends a case arm
+            st->sh_case = 1;
+            command = 0;
+            i += 2;
+            continue;
+        }
         if (ch == ';' || ch == '|' || (ch == '&' && !(i > 0 && (s[i - 1] == '>' || s[i - 1] == '<')))) {
-            command = 1;
+            command = st->sh_case == 1 ? 0 : 1;
             i++;
             continue;
         }
         if (ch == '-' && (i == 0 || is_space((unsigned char)s[i - 1]))) {
-            int e = bash_flag_end(s, len, i);
+            int e = shell_flag_end(s, len, i);
             if (e > i) { emit(o, SK_OPT, i, e); i = e; command = 0; continue; }
         }
-        if (!bash_word_char(ch)) { i++; continue; }
+        if (!shell_word_char(ch)) { i++; continue; }
 
         int e = i;
-        while (e < len && bash_word_char((unsigned char)s[e])) e++;
+        while (e < len && shell_word_char((unsigned char)s[e])) e++;
         const char* w = s + i;
         int wn = e - i;
         int kind = -1;
-        if (name_next) {
+        if (st->sh_case == 1 && !(wn == 4 && memcmp(w, "esac", 4) == 0)) {   // a case pattern: foo | bar)
+            kind = SK_ID;
+            command = 0;
+        } else if (name_next) {
             kind = SK_FN;
             name_next = 0;
             command = 0;
-        } else if (IN(w, wn, BASH_KW) && (command || (wn == 2 && w[0] == 'i' && w[1] == 'n'))) {
+        } else if (IN(w, wn, SHELL_KW) && (command || (wn == 2 && w[0] == 'i' && w[1] == 'n'))) {
             kind = SK_KW;
-            command = IN(w, wn, BASH_CMD_AFTER);
+            if (wn == 4 && memcmp(w, "case", 4) == 0) after_case = 1;
+            else if (wn == 2 && w[0] == 'i' && w[1] == 'n' && after_case) { st->sh_case = 1; after_case = 0; }
+            if (wn == 4 && memcmp(w, "esac", 4) == 0) st->sh_case = 0;
+            command = IN(w, wn, SHELL_CMD_AFTER);
             name_next = wn == 8 && memcmp(w, "function", 8) == 0;
         } else if (command && wn == 1 && w[0] == '!') {
             // a leading '!' keeps command position and gets no color
         } else if (command && e < len && s[e] == ')') {
             command = 0;
         } else if (command) {
-            kind = (e < len && s[e] == '=') ? SK_VAR : SK_FN;
+            kind = (e < len && s[e] == '=') ? SK_VAR : IN(w, wn, SHELL_CTL) ? SK_KW : SK_FN;
             command = 0;
         } else {
             int digits = 1;
@@ -6544,7 +6646,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_C:      lex_c(out, line, len, st, 0);   break;
         case SYN_CPP:    lex_c(out, line, len, st, 1);   break;
         case SYN_CUDA:   lex_c(out, line, len, st, 2);   break;
-        case SYN_BASH:   lex_bash(out, line, len, st);   break;
+        case SYN_SHELL:   lex_shell(out, line, len, st);   break;
         case SYN_JS:     lex_js(out, line, len, st, 0);  break;
         case SYN_TS:     lex_js(out, line, len, st, 1);  break;
         case SYN_R:      lex_r(out, line, len, st);      break;
