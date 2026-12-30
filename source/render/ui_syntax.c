@@ -51,6 +51,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "c") || ieq(name, len, "h")) return SYN_C;
     if (ieq(name, len, "js") || ieq(name, len, "javascript") || ieq(name, len, "mjs") ||
         ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
+    if (ieq(name, len, "ts") || ieq(name, len, "typescript") || ieq(name, len, "mts") || ieq(name, len, "cts")) return SYN_TS;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -1007,7 +1008,21 @@ static int lex_js_regex(SynRunList* o, const char* s, int len, int i) {
     return e;
 }
 
-static void lex_js(SynRunList* o, const char* s, int len, SynState* st) {
+// TypeScript (lex_js with ts == 1): declarations, modifiers, and type names
+static const char* const TS_DECL[]  = { "abstract", "as", "declare", "implements", "infer", "interface", "is", "keyof",
+                                        "namespace", "override", "private", "protected", "public", "readonly",
+                                        "satisfies", "enum", "module" };
+static const char* const TS_TYPES[] = { "any", "bigint", "boolean", "never", "number", "object", "string", "symbol",
+                                        "unknown", "void" };
+
+// "type" starts a type alias only when a name follows it ("type Pair = ..."); otherwise it is a plain name
+static int ident_follows(const char* s, int len, int e) {
+    int j = e;
+    while (j < len && is_space((unsigned char)s[j])) j++;
+    return j < len && is_ident0((unsigned char)s[j]);
+}
+
+static void lex_js(SynRunList* o, const char* s, int len, SynState* st, int ts) {
     int i = 0;
     int declarer = 0;                 // previous name was "class": this name is a type
     if (st->block) {
@@ -1057,6 +1072,13 @@ static void lex_js(SynRunList* o, const char* s, int len, SynState* st) {
             if (st->quote) return;
             continue;
         }
+        if (ts && ch == '@' && i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // decorator: @Component
+            int e = i + 1;
+            while (e < len && (is_word((unsigned char)s[e]) || s[e] == '.')) e++;
+            emit(o, SK_PP, i, e);
+            i = e;
+            continue;
+        }
         if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
             bracket(o, st, ch, 1, 1, i);
             st->js_value = ch == ')' || ch == ']' || ch == '}';   // after a value, '/' divides
@@ -1092,6 +1114,9 @@ static void lex_js(SynRunList* o, const char* s, int len, SynState* st) {
             if (prop) kind = call ? SK_FN : SK_ID;
             else if (IN(w, wn, JS_KW)) kind = SK_KW;
             else if (IN(w, wn, JS_DECL)) kind = SK_CONST;
+            else if (ts && IN(w, wn, TS_DECL)) kind = SK_CONST;
+            else if (ts && wn == 4 && memcmp(w, "type", 4) == 0 && ident_follows(s, len, e)) kind = SK_CONST;   // type Pair = ...
+            else if (ts && IN(w, wn, TS_TYPES)) kind = SK_TY;
             else if (IN(w, wn, JS_LIB)) kind = SK_LIB;
             else if (was_decl) kind = SK_TY;
             else if (w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes, constructors
@@ -1099,6 +1124,10 @@ static void lex_js(SynRunList* o, const char* s, int len, SynState* st) {
             else if (all_caps(w, wn)) kind = SK_CONST;
             else kind = SK_ID;
             declarer = !prop && wn == 5 && memcmp(w, "class", 5) == 0;
+            if (ts && !prop && ((wn == 9 && memcmp(w, "interface", 9) == 0) || (wn == 4 && memcmp(w, "enum", 4) == 0) ||
+                                (wn == 9 && memcmp(w, "namespace", 9) == 0) || (wn == 6 && memcmp(w, "module", 6) == 0) ||
+                                (wn == 4 && memcmp(w, "type", 4) == 0 && ident_follows(s, len, e))))
+                declarer = 1;
             st->js_value = !(!prop && IN(w, wn, JS_VALUE_KW));
             emit(o, kind, i, e);
             i = e;
@@ -2691,7 +2720,8 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_CPP:    lex_c(out, line, len, st, 1);   break;
         case SYN_CUDA:   lex_c(out, line, len, st, 2);   break;
         case SYN_BASH:   lex_bash(out, line, len, st);   break;
-        case SYN_JS:     lex_js(out, line, len, st);     break;
+        case SYN_JS:     lex_js(out, line, len, st, 0);  break;
+        case SYN_TS:     lex_js(out, line, len, st, 1);  break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
