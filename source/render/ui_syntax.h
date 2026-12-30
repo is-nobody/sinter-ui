@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // languages a text area can highlight; SYN_NONE draws plain text
-enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP, SYN_DART, SYN_KOTLIN, SYN_SWIFT, SYN_OBJC, SYN_OBJCPP, SYN_MAKE, SYN_CMAKE, SYN_HLSL, SYN_GLSL, SYN_JSON };
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP, SYN_DART, SYN_KOTLIN, SYN_SWIFT, SYN_OBJC, SYN_OBJCPP, SYN_MAKE, SYN_CMAKE, SYN_HLSL, SYN_GLSL, SYN_JSON, SYN_CSS };
 
 // token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
 enum {
@@ -55,6 +55,9 @@ typedef struct {
     uint8_t kt_triple;              // Kotlin: an open """...""" raw string
     uint8_t mk_cont;                // Makefile: this line continues: 1 a recipe line, 2 other text
     uint8_t sw_triple;              // Swift: an open multi-line """...""" string
+    uint32_t css_decl;              // CSS: bit d set when the open block at depth d holds declarations (not an @-rule)
+    uint8_t css_prelude;            // CSS: the current statement has begun
+    uint8_t css_at;                 // CSS: the current statement starts with '@'
     char    heredoc_tag[SYN_HEREDOC_MAX];
 } SynState;
 

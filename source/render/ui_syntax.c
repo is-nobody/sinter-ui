@@ -69,6 +69,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "glsl") || ieq(name, len, "vert") || ieq(name, len, "frag") || ieq(name, len, "geom") ||
         ieq(name, len, "comp") || ieq(name, len, "tesc") || ieq(name, len, "tese")) return SYN_GLSL;
     if (ieq(name, len, "json") || ieq(name, len, "jsonc")) return SYN_JSON;
+    if (ieq(name, len, "css")) return SYN_CSS;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -5482,6 +5483,196 @@ static void lex_json(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// CSS
+// keywords that read as values (inherit, none, flex ...); other value words stay plain
+static const char* const CSS_VALUE[] = { "inherit", "initial", "unset", "revert", "revert-layer", "none", "auto",
+                                         "solid", "dashed", "dotted", "transparent", "currentcolor", "block", "inline",
+                                         "inline-block", "flex", "grid", "absolute", "relative", "fixed", "sticky",
+                                         "static", "center", "left", "right", "top", "bottom", "normal", "bold", "italic" };
+
+static int css_ident_start(int c) { return isalpha(c) || c == '_' || c == '-' || c >= 0x80; }
+static int css_ident_char(int c)  { return isalnum(c) || c == '_' || c == '-' || c >= 0x80; }
+
+// the closing quote of the string opening at i, or -1 when it does not close on this line
+static int css_string_end(const char* s, int len, int i) {
+    for (int k = i + 1; k < len; k++) {
+        if (s[k] == '\\') { k++; continue; }
+        if (s[k] == s[i]) return k + 1;
+    }
+    return -1;
+}
+
+static void css_string(SynRunList* o, const char* s, int i, int e) {
+    int seg = i;
+    int k = i + 1;
+    while (k < e - 1) {
+        if (s[k] == '\\' && k + 1 < e - 1) {
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, e);
+}
+
+static void lex_css(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    if (st->block) {                                   // a /* */ comment from the line above
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    }
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch)) { i++; continue; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            int e = css_string_end(s, len, i);
+            if (e < 0) { emit(o, SK_BAD, i, len); return; }
+            css_string(o, s, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == ';') { st->css_at = 0; st->css_prelude = 0; i++; continue; }
+        if (ch == '@' && !st->css_prelude) st->css_at = 1;
+        if (ch == '{' || ch == '}' || ch == '(' || ch == ')' || ch == '[' || ch == ']') {
+            if (ch == '{' && st->depth < 32) {          // a rule's block holds declarations; an @-rule's block holds rules
+                uint32_t bit = (uint32_t)(st->css_at == 0) << st->depth;
+                st->css_decl = (st->css_decl & ~(1u << st->depth)) | bit;
+            }
+            bracket(o, st, ch, 1, 1, i);
+            st->css_prelude = (ch == '{' || ch == '}') ? 0 : 1;
+            if (ch == '{' || ch == '}') st->css_at = 0;
+            i++;
+            continue;
+        }
+        st->css_prelude = 1;
+        // inside a declaration block (even within parentheses): values and properties; otherwise selectors
+        int in_block = 0;
+        for (int k = st->depth - 1; k >= 0; k--) {
+            if (st->stack[k] == '}') { in_block = (k < 32) ? (int)((st->css_decl >> k) & 1u) : 0; break; }
+        }
+        if (ch == '@' && i + 1 < len && css_ident_start((unsigned char)s[i + 1])) {       // @media, @import
+            int e = i + 1;
+            while (e < len && css_ident_char((unsigned char)s[e])) e++;
+            emit(o, SK_KW, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '#') {                                // #id in a selector, #fff in a value
+            int e = i + 1;
+            while (e < len && css_ident_char((unsigned char)s[e])) e++;
+            if (e > i + 1) {
+                int n = e - i - 1, hex = 1;
+                for (int k = i + 1; k < e; k++) if (!is_hex((unsigned char)s[k])) hex = 0;
+                if (!in_block) emit(o, SK_VAR, i, e);
+                else if (hex && (n == 3 || n == 4 || n == 6 || n == 8)) emit(o, SK_NUM, i, e);
+                i = e;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (ch == '.' && !in_block && i + 1 < len && css_ident_start((unsigned char)s[i + 1]) && !is_dig((unsigned char)s[i + 1])) {
+            int e = i + 1;                              // .class in a selector
+            while (e < len && css_ident_char((unsigned char)s[e])) e++;
+            emit(o, SK_FN, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == ':' && !in_block && i + 1 < len) {    // :hover, ::before
+            int p = i + 1;
+            if (s[p] == ':') p++;
+            if (p < len && css_ident_start((unsigned char)s[p])) {
+                int e = p;
+                while (e < len && css_ident_char((unsigned char)s[e])) e++;
+                emit(o, SK_KW, i, e);
+                i = e;
+                continue;
+            }
+        }
+        if (ch == '!') {                                // !important
+            int p = i + 1;
+            while (p < len && is_space((unsigned char)s[p])) p++;
+            if (p + 9 <= len && memcmp(s + p, "important", 9) == 0) {
+                emit(o, SK_KW, i, p + 9);
+                i = p + 9;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || ((ch == '-' || ch == '+' || ch == '.') && i + 1 < len &&
+                           (is_dig((unsigned char)s[i + 1]) || (s[i + 1] == '.' && i + 2 < len && is_dig((unsigned char)s[i + 2]))))) {
+            int e = i;                                  // -1.5em, 10%, .5s, 2e3px
+            if (s[e] == '-' || s[e] == '+') e++;
+            while (e < len && is_dig((unsigned char)s[e])) e++;
+            if (e < len && s[e] == '.' && e + 1 < len && is_dig((unsigned char)s[e + 1])) {
+                e++;
+                while (e < len && is_dig((unsigned char)s[e])) e++;
+            }
+            int x = exp_end(s, len, e);
+            if (x >= 0) e = x;
+            if (e < len && s[e] == '%') e++;
+            else while (e < len && isalpha((unsigned char)s[e])) e++;
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (css_ident_start(ch)) {
+            int e = i;
+            while (e < len && css_ident_char((unsigned char)s[e])) e++;
+            int n = e - i;
+            const char* w = s + i;
+            if (e < len && s[e] == '(') {               // rgb(, calc(, url(
+                emit(o, SK_FN, i, e);
+                if (n == 3 && memcmp(w, "url", 3) == 0) {
+                    // unquoted url(...) contents are a string
+                    bracket(o, st, '(', 1, 1, e);
+                    int p = e + 1;
+                    while (p < len && is_space((unsigned char)s[p])) p++;
+                    if (p < len && s[p] != '"' && s[p] != '\'') {
+                        int k = p;
+                        while (k < len && s[k] != ')') k++;
+                        emit(o, SK_STR, p, k);
+                        i = k;
+                        continue;
+                    }
+                    i = e + 1;
+                    continue;
+                }
+                i = e;
+                continue;
+            }
+            int j = e;
+            while (j < len && is_space((unsigned char)s[j])) j++;
+            if (in_block && j < len && s[j] == ':') {   // color: red;  (a property name)
+                emit(o, SK_ID, i, e);
+            } else if (!in_block) {                     // div, h1 (an element selector)
+                emit(o, SK_TY, i, e);
+            } else if (n > 2 && w[0] == '-' && w[1] == '-') {   // var(--accent)
+                emit(o, SK_VAR, i, e);
+            } else if (IN(w, n, CSS_VALUE)) {
+                emit(o, SK_CONST, i, e);
+            }
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -5510,6 +5701,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_HLSL:   lex_c(out, line, len, st, 5);   break;
         case SYN_GLSL:   lex_c(out, line, len, st, 6);   break;
         case SYN_JSON:   lex_json(out, line, len, st);   break;
+        case SYN_CSS:    lex_css(out, line, len, st);    break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
