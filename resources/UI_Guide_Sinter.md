@@ -399,7 +399,7 @@ A multi-line text field. Enter inserts a new line.
 |----------|---------|
 | `rows`   | Visible rows, clamped to 2–20 |
 | `gutter` | `true` shows line numbers |
-| `language` | `"sinter"`, `"c"`, `"cpp"`, `"bash"`, `"js"`, `"py"`, `"lua"`, `"java"`, `"cs"`, `"go"`, `"rs"`, `"rb"`, `"cuda"`, `"ts"`, `"r"`, `"php"`, `"perl"`, `"powershell"`, `"bat"`, `"fs"`, `"dart"`, `"kotlin"`, `"swift"`, `"objc"`, `"objcpp"`, `"make"`, `"cmake"` or `"hlsl"`, `"glsl"`, `"json"`, `"css"` colors the text with syntax highlighting; other values or none draw plain text |
+| `language` | `"sinter"`, `"c"`, `"cpp"`, `"bash"`, `"js"`, `"py"`, `"lua"`, `"java"`, `"cs"`, `"go"`, `"rs"`, `"rb"`, `"cuda"`, `"ts"`, `"r"`, `"php"`, `"perl"`, `"powershell"`, `"bat"`, `"fs"`, `"dart"`, `"kotlin"`, `"swift"`, `"objc"`, `"objcpp"`, `"make"`, `"cmake"` or `"hlsl"`, `"glsl"`, `"json"`, `"css"`, `"html"` colors the text with syntax highlighting; other values or none draw plain text |
 | `bare`   | `true` removes the border |
 
 It works like `ui.input`: `change` events carry the whole text. This one is a small editor with line numbers:

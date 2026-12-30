@@ -70,6 +70,7 @@ int syn_lang_from_name(const char* name, int len) {
         ieq(name, len, "comp") || ieq(name, len, "tesc") || ieq(name, len, "tese")) return SYN_GLSL;
     if (ieq(name, len, "json") || ieq(name, len, "jsonc")) return SYN_JSON;
     if (ieq(name, len, "css")) return SYN_CSS;
+    if (ieq(name, len, "html") || ieq(name, len, "htm") || ieq(name, len, "xhtml")) return SYN_HTML;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -5673,6 +5674,123 @@ static void lex_css(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// HTML
+// the index just past the name starting at i (letters, digits, - _ : .)
+static int html_name_end(const char* s, int len, int i) {
+    int e = i;
+    while (e < len && (isalnum((unsigned char)s[e]) || s[e] == '-' || s[e] == '_' || s[e] == ':' || s[e] == '.')) e++;
+    return e;
+}
+
+// &amp; &#169; &#x1F600; : the end of the entity at i, or -1
+static int html_entity_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p < len && s[p] == '#') {
+        p++;
+        if (p < len && (s[p] == 'x' || s[p] == 'X')) p++;
+        int d = p;
+        while (p < len && isxdigit((unsigned char)s[p])) p++;
+        if (p == d) return -1;
+    } else {
+        int d = p;
+        while (p < len && isalnum((unsigned char)s[p])) p++;
+        if (p == d) return -1;
+    }
+    return (p < len && s[p] == ';') ? p + 1 : -1;
+}
+
+// tag interior: attributes, values, the closing > or />; returns where the scan stops (len when the tag runs on)
+static int html_in_tag(SynRunList* o, const char* s, int len, SynState* st, int i) {
+    if (st->quote) {                                  // a quoted value that started on an earlier line
+        int k = i;
+        while (k < len && s[k] != st->quote) k++;
+        if (k >= len) { emit(o, SK_STR, i, len); return len; }
+        emit(o, SK_STR, i, k + 1);
+        st->quote = 0;
+        i = k + 1;
+    }
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch) || ch == '=') { i++; continue; }
+        if (ch == '>') { emit(o, SK_LIB, i, i + 1); st->html_tag = 0; return i + 1; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '>') { emit(o, SK_LIB, i, i + 2); st->html_tag = 0; return i + 2; }
+        if (ch == '"' || ch == '\'') {
+            int k = i + 1;
+            while (k < len && s[k] != ch) k++;
+            if (k >= len) { emit(o, SK_STR, i, len); st->quote = (uint8_t)ch; return len; }
+            emit(o, SK_STR, i, k + 1);
+            i = k + 1;
+            continue;
+        }
+        if (isalnum(ch) || ch == '-' || ch == '_' || ch == ':' || ch == '@' || ch == '.') {
+            int e = html_name_end(s, len, i);
+            if (e == i) e = i + 1;
+            // a word right after = is an unquoted value; any other word is an attribute name
+            int k = i - 1;
+            while (k >= 0 && is_space((unsigned char)s[k])) k--;
+            int value = k >= 0 && s[k] == '=';
+            emit(o, value ? SK_STR : SK_ID, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+    return len;
+}
+
+static void lex_html(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    if (st->block) {                                  // inside <!-- ... --> from an earlier line
+        int end = -1;
+        for (int k = 0; k + 2 < len; k++) if (s[k] == '-' && s[k + 1] == '-' && s[k + 2] == '>') { end = k; break; }
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 3);
+        i = end + 3;
+        st->block = 0;
+    }
+    while (i < len) {
+        if (st->html_tag || st->quote) {
+            i = html_in_tag(o, s, len, st, i);
+            continue;
+        }
+        int ch = (unsigned char)s[i];
+        if (ch == '<') {
+            if (i + 3 < len && s[i + 1] == '!' && s[i + 2] == '-' && s[i + 3] == '-') {   // <!-- comment
+                int end = -1;
+                for (int k = i + 4; k + 2 < len; k++) if (s[k] == '-' && s[k + 1] == '-' && s[k + 2] == '>') { end = k; break; }
+                if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
+                emit(o, SK_COM, i, end + 3);
+                i = end + 3;
+                continue;
+            }
+            if (i + 1 < len && s[i + 1] == '!') {     // <!DOCTYPE html>
+                int e = i + 2;
+                while (e < len && s[e] != '>') e++;
+                emit(o, SK_PP, i, e < len ? e + 1 : len);
+                i = e < len ? e + 1 : len;
+                continue;
+            }
+            int p = i + 1;
+            if (p < len && s[p] == '/') p++;
+            if (p < len && isalpha((unsigned char)s[p])) {   // <div, </div
+                emit(o, SK_LIB, i, p);
+                int e = html_name_end(s, len, p);
+                emit(o, SK_KW, p, e);
+                st->html_tag = 1;
+                i = e;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (ch == '&') {
+            int e = html_entity_end(s, len, i);
+            if (e > 0) { emit(o, SK_ESC, i, e); i = e; continue; }
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -5702,6 +5820,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_GLSL:   lex_c(out, line, len, st, 6);   break;
         case SYN_JSON:   lex_json(out, line, len, st);   break;
         case SYN_CSS:    lex_css(out, line, len, st);    break;
+        case SYN_HTML:   lex_html(out, line, len, st);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
