@@ -58,6 +58,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "go") || ieq(name, len, "golang")) return SYN_GO;
     if (ieq(name, len, "rs") || ieq(name, len, "rust")) return SYN_RUST;
     if (ieq(name, len, "rb") || ieq(name, len, "ruby")) return SYN_RUBY;
+    if (ieq(name, len, "cu") || ieq(name, len, "cuh") || ieq(name, len, "cuda")) return SYN_CUDA;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -506,6 +507,21 @@ static const char* const CPP_DECLARERS[] = { "class", "namespace", "typename" };
 static const char* const PP_INCLUDE[] = { "include", "include_next", "import" };
 static const char* const PP_MACRO[]   = { "define", "undef", "ifdef", "ifndef" };
 
+// CUDA C++ (lex_c with cpp == 2): qualifiers, vector types and the per-thread builtin variables
+static const char* const CUDA_QUAL[]    = { "__constant__", "__device__", "__forceinline__", "__global__", "__host__",
+                                            "__launch_bounds__", "__managed__", "__noinline__", "__restrict__",
+                                            "__shared__", "__align__" };
+static const char* const CUDA_TYPES[]   = { "dim3", "double2", "float2", "float3", "float4", "int2", "int3", "int4",
+                                            "uint2", "uint3", "uint4" };
+static const char* const CUDA_BUILTIN[] = { "blockDim", "blockIdx", "gridDim", "threadIdx", "warpSize" };
+
+// is a kernel launch chevron "<<<" next, after optional blanks: kernel<<<grid, block>>>(args)
+static int launch_follows(const char* s, int len, int e) {
+    int j = e;
+    while (j < len && is_space((unsigned char)s[j])) j++;
+    return j + 2 < len && s[j] == '<' && s[j + 1] == '<' && s[j + 2] == '<';
+}
+
 static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) {
     int i = 0;
     int declarer = 0;
@@ -583,6 +599,12 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
             declarer = 0;
             continue;
         }
+        if (cpp == 2 && i + 2 < len && ((ch == '<' && s[i + 1] == '<' && s[i + 2] == '<') ||
+                                         (ch == '>' && s[i + 1] == '>' && s[i + 2] == '>'))) {
+            emit(o, SK_PP, i, i + 3);            // kernel launch chevrons <<<grid, block>>>
+            i += 3;
+            continue;
+        }
         if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
             int e = c_number_end(s, len, i);
             if (e > i) { emit(o, SK_NUM, i, e); i = e; continue; }
@@ -595,6 +617,9 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
             int kind;
             if (IN(w, wn, C_CONTROL) || (cpp && IN(w, wn, CPP_CONTROL))) kind = SK_KW;
             else if (IN(w, wn, C_KEYWORDS) || (cpp && IN(w, wn, CPP_KEYWORDS))) kind = SK_CONST;
+            else if (cpp == 2 && IN(w, wn, CUDA_QUAL)) kind = SK_CONST;
+            else if (cpp == 2 && IN(w, wn, CUDA_TYPES)) kind = SK_TY;
+            else if (cpp == 2 && IN(w, wn, CUDA_BUILTIN)) kind = SK_LIB;
             else if ((wn >= 2 && w[wn - 2] == '_' && w[wn - 1] == 't') || declarer) kind = SK_TY;
             else {
                 int scope = 0;
@@ -604,7 +629,7 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
                     scope = k + 1 < len && s[k] == ':' && s[k + 1] == ':';
                 }
                 if (scope) kind = SK_LIB;
-                else if (is_call(s, len, e)) kind = SK_FN;
+                else if (is_call(s, len, e) || (cpp == 2 && launch_follows(s, len, e))) kind = SK_FN;
                 else if (scoped && ((w[0] >= 'A' && w[0] <= 'Z') || IN(w, wn, CPP_STD_TYPES))) kind = SK_TY;
                 else if (looks_like_type(w, wn, s + e, len - e)) kind = SK_TY;
                 else if (all_caps(w, wn)) kind = SK_CONST;
@@ -2664,6 +2689,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_SINTER: lex_sinter(out, line, len, st); break;
         case SYN_C:      lex_c(out, line, len, st, 0);   break;
         case SYN_CPP:    lex_c(out, line, len, st, 1);   break;
+        case SYN_CUDA:   lex_c(out, line, len, st, 2);   break;
         case SYN_BASH:   lex_bash(out, line, len, st);   break;
         case SYN_JS:     lex_js(out, line, len, st);     break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
