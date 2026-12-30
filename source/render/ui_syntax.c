@@ -63,6 +63,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "swift")) return SYN_SWIFT;
     if (ieq(name, len, "m") || ieq(name, len, "objc") || ieq(name, len, "objective-c")) return SYN_OBJC;
     if (ieq(name, len, "mm") || ieq(name, len, "objcpp") || ieq(name, len, "objc++") || ieq(name, len, "objective-c++")) return SYN_OBJCPP;
+    if (ieq(name, len, "make") || ieq(name, len, "makefile") || ieq(name, len, "mk") || ieq(name, len, "mak")) return SYN_MAKE;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -4850,6 +4851,186 @@ static void lex_swift(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Makefile
+static const char* const MK_DIRECTIVE[] = { "define", "else", "endef", "endif", "export", "ifdef", "ifeq", "ifndef",
+                                             "ifneq", "include", "-include", "sinclude", "override", "undefine",
+                                             "unexport", "vpath" };
+// GNU make functions, as in $(wildcard *.c)
+static const char* const MK_FUNC[]      = { "abspath", "addprefix", "addsuffix", "and", "basename", "call", "dir", "error",
+                                            "eval", "file", "filter", "filter-out", "findstring", "firstword", "flavor",
+                                            "foreach", "if", "info", "join", "lastword", "notdir", "or", "origin", "patsubst",
+                                            "realpath", "shell", "sort", "strip", "subst", "suffix", "value", "warning",
+                                            "wildcard", "word", "wordlist", "words" };
+
+// index just after the group opened at s[i] ('(' or '{'), or len when it is not closed on this line
+static int mk_group_end(const char* s, int len, int i) {
+    char open = s[i], close = open == '(' ? ')' : '}';
+    int d = 0;
+    for (int k = i; k < len; k++) {
+        if (s[k] == open) d++;
+        else if (s[k] == close && --d == 0) return k + 1;
+    }
+    return len;
+}
+
+// a $-expansion at s[i] == '$': $$ (escaped), $(name args), ${name}, or a one-character automatic variable
+static int mk_expand(SynRunList* o, const char* s, int len, int i) {
+    if (i + 1 >= len) { emit(o, SK_VAR, i, len); return len; }
+    int c = (unsigned char)s[i + 1];
+    if (c == '$') { emit(o, SK_ESC, i, i + 2); return i + 2; }
+    if (c == '(' || c == '{') {
+        int e = mk_group_end(s, len, i + 1);
+        int n = i + 2;
+        while (n < e && (is_word((unsigned char)s[n]) || s[n] == '-')) n++;
+        if (n > i + 2 && n < e && is_space((unsigned char)s[n]) &&
+            ps_in_bat(s + i + 2, n - i - 2, MK_FUNC, sizeof(MK_FUNC) / sizeof(MK_FUNC[0]))) {
+            emit(o, SK_VAR, i, i + 2);                  // $(
+            emit(o, SK_FN, i + 2, n);                   // the function name
+            emit(o, SK_VAR, n, e);                      // its arguments and )
+        } else {
+            emit(o, SK_VAR, i, e);
+        }
+        return e;
+    }
+    emit(o, SK_VAR, i, i + 2);                          // $@ $< $^ $* $X
+    return i + 2;
+}
+
+// first top-level occurrence of ch in s[from..len): not inside $(...) or ${...}, and before any comment
+static int mk_find(const char* s, int len, int from, char ch) {
+    int d = 0;
+    for (int k = from; k < len; k++) {
+        if (s[k] == '$' && k + 1 < len && (s[k + 1] == '(' || s[k + 1] == '{')) { k = mk_group_end(s, len, k + 1) - 1; continue; }
+        if (s[k] == '#' && d == 0) return -1;
+        if (s[k] == ch && d == 0) return k;
+    }
+    return -1;
+}
+
+// the rest of a line from i: $-expansions and the comment
+static void mk_text(SynRunList* o, const char* s, int len, int i) {
+    while (i < len) {
+        if (s[i] == '$') { i = mk_expand(o, s, len, i); continue; }
+        if (s[i] == '#') { emit(o, SK_COM, i, len); return; }
+        i++;
+    }
+}
+
+static void lex_mk(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    if (st->quote == 'D') {                         // inside define ... endef: a multi-line value
+        int a = 0;
+        while (a < len && is_space((unsigned char)s[a])) a++;
+        if (len - a >= 5 && memcmp(s + a, "endef", 5) == 0) {
+            emit(o, SK_KW, a, a + 5);
+            st->quote = 0;
+            return;
+        }
+        for (int k = 0; k < len; ) k = s[k] == '$' ? mk_expand(o, s, len, k) : k + 1;
+        return;
+    }
+    int recipe = st->mk_cont == 1 || (st->mk_cont == 0 && len > 0 && s[0] == '\t');
+    if (recipe && st->mk_cont == 0) i = 1;          // the tab that starts a recipe line
+    if (recipe) {                                   // a shell command line
+        int cmd = 1;
+        while (i < len) {
+            int ch = (unsigned char)s[i];
+            if (is_space(ch)) { i++; continue; }
+            if (i == 1 || (cmd && (ch == '@' || ch == '-' || ch == '+'))) {
+                if (ch == '@' || ch == '-' || ch == '+') { emit(o, SK_PP, i, i + 1); i++; continue; }
+            }
+            if (ch == '\\' && i == len - 1) { i++; continue; }      // a line continuation, not a word
+            if (ch == '$') { i = mk_expand(o, s, len, i); cmd = 0; continue; }
+            if (ch == '"' || ch == '\'') {
+                int e = i + 1;
+                while (e < len && s[e] != ch) e++;
+                e = e < len ? e + 1 : len;
+                emit(o, SK_STR, i, e);
+                i = e;
+                cmd = 0;
+                continue;
+            }
+            if (ch == '|' || ch == ';' || ch == '&' || ch == '>' || ch == '<') {
+                int e = i + 1;
+                if (e < len && (s[e] == (char)ch || s[e] == '&')) e++;
+                emit(o, SK_PP, i, e);
+                i = e;
+                cmd = 1;
+                continue;
+            }
+            int e = i;
+            while (e < len && !is_space((unsigned char)s[e]) && !strchr("$\"'|;&<>", s[e])) e++;
+            if (e == i) { i++; continue; }
+            if (cmd) emit(o, SK_LIB, i, e);         // the command name
+            i = e;
+            cmd = 0;
+        }
+    } else {
+        int a = 0;
+        while (a < len && is_space((unsigned char)s[a])) a++;
+        if (a < len && s[a] == '#') { emit(o, SK_COM, a, len); }
+        else {
+            int e = a;
+            if (e < len && s[e] == '-') e++;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            if (e > a && IN(s + a, e - a, MK_DIRECTIVE)) {
+                emit(o, SK_KW, a, e);
+                if (e - a == 6 && memcmp(s + a, "define", 6) == 0) {      // define NAME: a multi-line value
+                    int n = e;
+                    while (n < len && is_space((unsigned char)s[n])) n++;
+                    int ne = n;
+                    while (ne < len && !is_space((unsigned char)s[ne])) ne++;
+                    if (ne > n) emit(o, SK_VAR, n, ne);
+                    st->quote = 'D';
+                    st->mk_cont = 0;
+                    return;
+                }
+                mk_text(o, s, len, e);
+            } else {
+                int op = -1, op_end = -1;                                  // NAME = value, NAME ?= value, ...
+                for (int k = a; k < len; k++) {
+                    if (s[k] == '$' && k + 1 < len && (s[k + 1] == '(' || s[k + 1] == '{')) { k = mk_group_end(s, len, k + 1) - 1; continue; }
+                    if (s[k] == '#') break;
+                    if (s[k] == '=') {
+                        op = (k > a && strchr(":?+!", s[k - 1])) ? k - 1 : k;
+                        op_end = k + 1;
+                        break;
+                    }
+                    if (s[k] == ':' && k + 1 < len && s[k + 1] == '=') continue;
+                }
+                int colon = op < 0 ? mk_find(s, len, a, ':') : -1;
+                if (op >= 0) {
+                    int ne = op;
+                    while (ne > a && is_space((unsigned char)s[ne - 1])) ne--;
+                    emit(o, SK_VAR, a, ne);                                // the variable being set
+                    emit(o, SK_CONST, op, op_end);                         // = := ?= += !=
+                    mk_text(o, s, len, op_end);
+                } else if (colon >= 0) {                                   // target: prerequisites
+                    int te = colon;
+                    while (te > a && is_space((unsigned char)s[te - 1])) te--;
+                    int w = a;
+                    while (w < te) {
+                        while (w < te && is_space((unsigned char)s[w])) w++;
+                        int we = w;
+                        while (we < te && !is_space((unsigned char)s[we])) we++;
+                        if (we > w) {
+                            int special = s[w] == '.' && we - w > 1 && isupper((unsigned char)s[w + 1]);
+                            emit(o, special ? SK_CONST : (memchr(s + w, '%', (size_t)(we - w)) ? SK_VAR : SK_FN), w, we);
+                        }
+                        w = we;
+                    }
+                    emit(o, SK_PP, colon, colon + 1);                      // the rule's colon
+                    mk_text(o, s, len, colon + 1);
+                } else {
+                    mk_text(o, s, len, a);
+                }
+            }
+        }
+    }
+    int cont = len > 0 && s[len - 1] == '\\';
+    st->mk_cont = (uint8_t)(cont ? (recipe ? 1 : 2) : 0);
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -4873,6 +5054,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_SWIFT:  lex_swift(out, line, len, st);  break;
         case SYN_OBJC:   lex_c(out, line, len, st, 3);   break;
         case SYN_OBJCPP: lex_c(out, line, len, st, 4);   break;
+        case SYN_MAKE:   lex_mk(out, line, len, st);     break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
