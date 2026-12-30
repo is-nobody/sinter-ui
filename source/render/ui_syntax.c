@@ -73,6 +73,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "html") || ieq(name, len, "htm") || ieq(name, len, "xhtml")) return SYN_HTML;
     if (ieq(name, len, "xml") || ieq(name, len, "xsd") || ieq(name, len, "xsl") || ieq(name, len, "svg")) return SYN_XML;
     if (ieq(name, len, "yaml") || ieq(name, len, "yml")) return SYN_YAML;
+    if (ieq(name, len, "toml")) return SYN_TOML;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -5976,6 +5977,214 @@ static void lex_yaml(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// TOML
+static const char* const TOML_CONST[] = { "true", "false", "inf", "nan" };
+
+// the three quote characters q at k
+static int toml_triple(const char* s, int len, int k, char q) {
+    return k + 2 < len && s[k] == q && s[k + 1] == q && s[k + 2] == q;
+}
+
+// 1979-05-27, 1979-05-27T07:32:00.5-08:00, 07:32:00: the end of a date or time at i, or -1
+static int toml_date_end(const char* s, int len, int i) {
+    int p = i;
+    if (p + 10 <= len && is_dig((unsigned char)s[p]) && is_dig((unsigned char)s[p + 1]) && is_dig((unsigned char)s[p + 2]) &&
+        is_dig((unsigned char)s[p + 3]) && s[p + 4] == '-' && is_dig((unsigned char)s[p + 5]) && is_dig((unsigned char)s[p + 6]) &&
+        s[p + 7] == '-' && is_dig((unsigned char)s[p + 8]) && is_dig((unsigned char)s[p + 9])) {
+        p += 10;
+        if (p + 1 < len && (s[p] == 'T' || s[p] == 't' || (s[p] == ' ' && is_dig((unsigned char)s[p + 1])))) p++;
+        int t = p;
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == ':' || s[p] == '.')) p++;
+        if (p > t) {
+            if (p < len && (s[p] == 'Z' || s[p] == 'z')) p++;
+            else if (p < len && (s[p] == '+' || s[p] == '-')) {
+                p++;
+                while (p < len && (is_dig((unsigned char)s[p]) || s[p] == ':')) p++;
+            }
+        }
+        return p;
+    }
+    if (p + 5 <= len && is_dig((unsigned char)s[p]) && is_dig((unsigned char)s[p + 1]) && s[p + 2] == ':' &&
+        is_dig((unsigned char)s[p + 3]) && is_dig((unsigned char)s[p + 4])) {
+        p += 5;
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == ':' || s[p] == '.')) p++;
+        return p;
+    }
+    return -1;
+}
+
+// 42, 1_000, -3.5e+2, 0x1F_FF, 0o17, 0b101: the end of a number at i, or -1
+static int toml_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (p < len && (s[p] == '+' || s[p] == '-')) p++;
+    if (p + 2 < len && s[p] == '0' && (s[p + 1] == 'x' || s[p + 1] == 'o' || s[p + 1] == 'b')) {
+        p += 2;
+        while (p < len && (isxdigit((unsigned char)s[p]) || s[p] == '_')) p++;
+        return p;
+    }
+    if (p >= len || !is_dig((unsigned char)s[p])) return -1;
+    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+        p++;
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    }
+    if (p < len && (s[p] == 'e' || s[p] == 'E')) {
+        int q = p + 1;
+        if (q < len && (s[q] == '+' || s[q] == '-')) q++;
+        if (q < len && is_dig((unsigned char)s[q])) {
+            p = q;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+    }
+    return p;
+}
+
+// a (possibly dotted, possibly quoted) key at i: the end after its last segment, or -1
+static int toml_key_end(const char* s, int len, int i) {
+    int e = i;
+    for (;;) {
+        if (e < len && (s[e] == '"' || s[e] == '\'')) {
+            int k = e + 1;
+            while (k < len && s[k] != s[e]) k++;
+            if (k >= len) return -1;
+            e = k + 1;
+        } else {
+            int b = e;
+            while (e < len && (isalnum((unsigned char)s[e]) || s[e] == '_' || s[e] == '-')) e++;
+            if (e == b) return -1;
+        }
+        int p = e;
+        while (p < len && is_space((unsigned char)s[p])) p++;
+        if (p < len && s[p] == '.') {
+            e = p + 1;
+            while (e < len && is_space((unsigned char)s[e])) e++;
+            continue;
+        }
+        return e;
+    }
+}
+
+static void lex_toml(SynRunList* o, const char* s, int len, SynState* st) {
+    int ind = 0;
+    while (ind < len && is_space((unsigned char)s[ind])) ind++;
+    int i = ind;
+    if (st->block) {                                   // inside a """ (1) or ''' (2) string from an earlier line
+        char q = st->block == 1 ? '"' : '\'';
+        int k = 0;
+        while (k < len) {
+            if (q == '"' && s[k] == '\\') { k += 2; continue; }
+            if (toml_triple(s, len, k, q)) break;
+            k++;
+        }
+        if (k >= len) { emit(o, SK_STR, 0, len); return; }
+        int end = k + 3;
+        while (end < len && s[end] == q && end < k + 5) end++;   // up to two quotes may sit inside the closing run
+        emit(o, SK_STR, 0, end);
+        st->block = 0;
+        i = end;
+    }
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch)) { i++; continue; }
+        if (ch == '#') { emit(o, SK_COM, i, len); return; }
+        int key_ctx = (st->depth == 0 && i == ind) || (st->depth > 0 && st->stack[st->depth - 1] == '}');
+        if (ch == '[' && st->depth == 0 && i == ind) {          // [table] or [[array of tables]]
+            int dbl = i + 1 < len && s[i + 1] == '[';
+            int p = i + (dbl ? 2 : 1);
+            emit(o, SK_LIB, i, p);
+            int k = p;
+            while (k < len && s[k] != ']') k++;
+            if (k >= len) { emit(o, SK_TY, p, len); return; }
+            int te = k;
+            while (te > p && is_space((unsigned char)s[te - 1])) te--;
+            emit(o, SK_TY, p, te);
+            int close = (dbl && k + 1 < len && s[k + 1] == ']') ? 2 : 1;
+            emit(o, SK_LIB, k, k + close);
+            i = k + close;
+            continue;
+        }
+        if (key_ctx && (isalnum(ch) || ch == '_' || ch == '-' || ch == '"' || ch == '\'')) {
+            int ke = toml_key_end(s, len, i);
+            if (ke > 0) {
+                int p = ke;
+                while (p < len && is_space((unsigned char)s[p])) p++;
+                if (p < len && s[p] == '=') { emit(o, SK_ID, i, ke); i = ke; continue; }
+            }
+        }
+        if (ch == '"' || ch == '\'') {
+            if (toml_triple(s, len, i, (char)ch)) {               // multi-line string
+                int k = i + 3;
+                while (k < len) {
+                    if (ch == '"' && s[k] == '\\') { k += 2; continue; }
+                    if (toml_triple(s, len, k, (char)ch)) break;
+                    k++;
+                }
+                if (k >= len) {
+                    emit(o, SK_STR, i, len);
+                    st->block = (ch == '"') ? 1 : 2;
+                    return;
+                }
+                int end = k + 3;
+                while (end < len && s[end] == ch && end < k + 5) end++;
+                emit(o, SK_STR, i, end);
+                i = end;
+                continue;
+            }
+            int k = i + 1;
+            int closed = -1;
+            while (k < len) {
+                if (ch == '"' && s[k] == '\\') { k += 2; continue; }
+                if (s[k] == ch) { closed = k; break; }
+                k++;
+            }
+            if (closed < 0) { emit(o, SK_BAD, i, len); return; }    // basic and literal strings stay on one line
+            if (ch == '"') {
+                int seg = i;
+                int j = i + 1;
+                while (j < closed) {
+                    if (s[j] == '\\' && j + 1 < closed) {
+                        int stop = (s[j + 1] == 'u') ? j + 6 : (s[j + 1] == 'U') ? j + 10 : j + 2;
+                        if (stop > closed) stop = closed;
+                        emit(o, SK_STR, seg, j);
+                        emit(o, SK_ESC, j, stop);
+                        j = stop;
+                        seg = stop;
+                        continue;
+                    }
+                    j++;
+                }
+                emit(o, SK_STR, seg, closed + 1);
+            } else {
+                emit(o, SK_STR, i, closed + 1);
+            }
+            i = closed + 1;
+            continue;
+        }
+        if (ch == '[' || ch == ']' || ch == '{' || ch == '}') { bracket(o, st, (char)ch, 1, 1, i); i++; continue; }
+        if (ch == '+' || ch == '-' || is_dig(ch)) {
+            int p = (ch == '+' || ch == '-') ? i + 1 : i;
+            if (p + 3 <= len && (memcmp(s + p, "inf", 3) == 0 || memcmp(s + p, "nan", 3) == 0)) {
+                emit(o, SK_CONST, i, p + 3);
+                i = p + 3;
+                continue;
+            }
+            int e = toml_date_end(s, len, i);
+            if (e < 0) e = toml_number_end(s, len, i);
+            if (e > i) { emit(o, SK_NUM, i, e); i = e; continue; }
+            i++;
+            continue;
+        }
+        if (isalpha(ch)) {
+            int e = i;
+            while (e < len && (isalnum((unsigned char)s[e]) || s[e] == '_' || s[e] == '-')) e++;
+            if (IN(s + i, e - i, TOML_CONST)) emit(o, SK_CONST, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -6008,6 +6217,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_HTML:   lex_html(out, line, len, st, 0); break;
         case SYN_XML:    lex_html(out, line, len, st, 1); break;
         case SYN_YAML:   lex_yaml(out, line, len, st);   break;
+        case SYN_TOML:   lex_toml(out, line, len, st);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
