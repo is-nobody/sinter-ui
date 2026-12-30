@@ -53,6 +53,7 @@ int syn_lang_from_name(const char* name, int len) {
         ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
     if (ieq(name, len, "ts") || ieq(name, len, "typescript") || ieq(name, len, "mts") || ieq(name, len, "cts")) return SYN_TS;
     if (ieq(name, len, "r")) return SYN_R;
+    if (ieq(name, len, "php")) return SYN_PHP;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -2888,6 +2889,272 @@ static void lex_r(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// PHP
+static const char* const PHP_KW[]    = { "break", "case", "catch", "continue", "default", "do", "echo", "else", "elseif",
+                                         "endfor", "endforeach", "endif", "endswitch", "endwhile", "finally", "for",
+                                         "foreach", "goto", "if", "match", "print", "return", "switch", "throw", "try",
+                                         "while", "yield", "die", "exit" };
+static const char* const PHP_CONST[] = { "abstract", "and", "as", "class", "clone", "const", "enum", "eval", "extends",
+                                         "final", "fn", "function", "global", "implements", "include", "include_once",
+                                         "instanceof", "insteadof", "interface", "isset", "list", "namespace", "new",
+                                         "or", "private", "protected", "public", "readonly", "require", "require_once",
+                                         "static", "trait", "unset", "use", "var", "xor", "empty", "array", "self",
+                                         "parent", "true", "false", "null", "TRUE", "FALSE", "NULL" };
+static const char* const PHP_TYPES[] = { "bool", "callable", "float", "int", "iterable", "mixed", "never", "object",
+                                         "string", "void" };
+
+// PHP_NUMBER: 0x / 0b / 0o literals, decimal with '_', fraction and exponent
+static int php_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXbBoO")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        return p;
+    }
+    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+        p++;
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    }
+    int e = exp_end(s, len, p);
+    if (e >= 0) p = e;
+    return p;
+}
+
+// a string body from 'from'. quote 0 is a heredoc line (no terminator). interp: "..." and heredocs
+// interpolate $var and {$expr}; '...' does not. An open "..." or '...' stays in st->quote.
+static int php_str_body(SynRunList* o, const char* s, int len, int seg, int from, int quote, int interp, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (c == '\\' && k + 1 < len && (interp || s[k + 1] == '\\' || (quote && s[k + 1] == quote))) {
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        if (interp && c == '$' && k + 1 < len && is_ident0((unsigned char)s[k + 1])) {   // $name
+            int e = k + 1;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_VAR, k, e);
+            k = e;
+            seg = e;
+            continue;
+        }
+        if (interp && ((c == '{' && k + 1 < len && s[k + 1] == '$') || (c == '$' && k + 1 < len && s[k + 1] == '{'))) {
+            int e = py_interp_end(s, len, k);     // {$expr} and ${name}
+            if (e > 0) {
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_INTERP, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (quote && c == quote) {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (quote) st->quote = (uint8_t)quote;
+    return len;
+}
+
+// one line of a heredoc or nowdoc body, or its closing identifier (which may be indented)
+static int php_heredoc_line(SynRunList* o, const char* s, int len, SynState* st) {
+    int ts = 0;
+    while (ts < len && (s[ts] == ' ' || s[ts] == '\t')) ts++;
+    int te = ts + st->heredoc_len;
+    if (te <= len && memcmp(s + ts, st->heredoc_tag, st->heredoc_len) == 0 && !(te < len && is_word((unsigned char)s[te]))) {
+        emit(o, SK_PP, 0, te);            // closing identifier; the rest of the line is PHP code
+        st->heredoc = 0;
+        return te;
+    }
+    if (st->php_now) { emit(o, SK_STR, 0, len); return len; }
+    php_str_body(o, s, len, 0, 0, 0, 1, st);
+    return len;
+}
+
+// HTML outside PHP: find the next "<?php", "<?=" or "<?" and enter PHP code after it
+static int php_html_seek(SynRunList* o, const char* s, int len, int i, SynState* st) {
+    for (int k = i; k + 1 < len; k++) {
+        if (s[k] == '<' && s[k + 1] == '?') {
+            int e = k + 2;
+            if (e + 2 < len && memcmp(s + e, "php", 3) == 0) e += 3;
+            else if (e < len && s[e] == '=') e++;
+            emit(o, SK_PP, k, e);
+            st->php_html = 0;
+            return e;
+        }
+    }
+    return len;
+}
+
+static void lex_php(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                    // 1: function name, 2: class-like name, 3: namespace name
+    if (st->php_html) {              // HTML text: nothing to color until the next PHP opening tag
+        i = php_html_seek(o, s, len, 0, st);
+        if (st->php_html) return;
+    }
+    if (st->block) {
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    } else if (st->heredoc) {
+        i = php_heredoc_line(o, s, len, st);
+        if (st->heredoc) return;
+    } else if (st->quote) {
+        int q = st->quote;
+        st->quote = 0;
+        i = php_str_body(o, s, len, 0, 0, q, q == '"', st);
+        if (st->quote) return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '?' && i + 1 < len && s[i + 1] == '>') {          // ?> closes PHP: back to HTML
+            emit(o, SK_PP, i, i + 2);
+            st->php_html = 1;
+            i = php_html_seek(o, s, len, i + 2, st);
+            if (st->php_html) return;
+            continue;
+        }
+        if (ch == '<' && i + 1 < len && s[i + 1] == '?') {          // <?php or <?= in the middle of a file
+            i = php_html_seek(o, s, len, i, st);
+            st->php_html = 0;
+            continue;
+        }
+        if (ch == '#' && i + 1 < len && s[i + 1] == '[') {          // #[Attribute]: the '[' is a normal bracket
+            emit(o, SK_PP, i, i + 1);
+            i++;
+            continue;
+        }
+        if (ch == '#' || (ch == '/' && i + 1 < len && s[i + 1] == '/')) {   // line comment, ends before ?>
+            int cend = len;
+            for (int k = i; k + 1 < len; k++) if (s[k] == '?' && s[k + 1] == '>') { cend = k; break; }
+            emit(o, SK_COM, i, cend);
+            i = cend;
+            continue;
+        }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '<' && i + 2 < len && s[i + 1] == '<' && s[i + 2] == '<') {   // heredoc <<<EOT, nowdoc <<<'EOT'
+            int p = i + 3;
+            while (p < len && (s[p] == ' ' || s[p] == '\t')) p++;
+            int q = (p < len && (s[p] == '\'' || s[p] == '"')) ? s[p] : 0;
+            if (q) p++;
+            if (p < len && is_ident0((unsigned char)s[p])) {
+                int te = p;
+                while (te < len && is_word((unsigned char)s[te])) te++;
+                int end = te;
+                if (q) end = (te < len && s[te] == q) ? te + 1 : -1;
+                if (end > 0 && te - p < SYN_HEREDOC_MAX) {
+                    emit(o, SK_STR, i, end);
+                    st->heredoc = 1;
+                    st->heredoc_dash = 1;
+                    st->heredoc_len = (uint8_t)(te - p);
+                    memcpy(st->heredoc_tag, s + p, (size_t)(te - p));
+                    st->php_now = q == '\'';
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        if (ch == '"' || ch == '\'') {
+            i = php_str_body(o, s, len, i, i + 1, ch, ch == '"', st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '$') {                                             // $var, $$var
+            if (i + 1 < len && is_ident0((unsigned char)s[i + 1])) {
+                int e = i + 1;
+                while (e < len && is_word((unsigned char)s[e])) e++;
+                emit(o, SK_VAR, i, e);
+                i = e;
+            } else {
+                emit(o, SK_VAR, i, i + 1);
+                i++;
+            }
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = php_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch) || (ch == '\\' && i + 1 < len && is_ident0((unsigned char)s[i + 1]))) {
+            // a name, or a namespaced name such as \App\Models\User
+            int e = i, ns = 0;
+            if (s[e] == '\\') { e++; ns = 1; }
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            while (e + 1 < len && s[e] == '\\' && is_ident0((unsigned char)s[e + 1])) {
+                ns = 1;
+                e++;
+                while (e < len && is_word((unsigned char)s[e])) e++;
+            }
+            int b = (ch == '\\') ? i + 1 : i;                      // the last segment is the name
+            int ls = b;
+            for (int k = b; k < e; k++) if (s[k] == '\\') ls = k + 1;
+            const char* w = s + ls;
+            int wn = e - ls;
+            int arrow = i >= 2 && s[i - 2] == '-' && s[i - 1] == '>';                 // $x->name
+            int scope = i >= 2 && s[i - 2] == ':' && s[i - 1] == ':';                 // A::name
+            int before_scope = e + 1 < len && s[e] == ':' && s[e + 1] == ':';        // name::
+            int call = is_call(s, len, e);
+            int was = decl;
+            int kind;
+            decl = 0;
+            if (arrow) kind = call ? SK_FN : SK_ID;
+            else if (scope) kind = call ? SK_FN : (all_caps(w, wn) ? SK_CONST : SK_ID);
+            else if (before_scope) kind = (wn == 4 && memcmp(w, "self", 4) == 0) || (wn == 6 && memcmp(w, "static", 6) == 0) ||
+                                          (wn == 6 && memcmp(w, "parent", 6) == 0) ? SK_CONST
+                                          : (w[0] >= 'A' && w[0] <= 'Z' ? SK_TY : SK_LIB);
+            else if (was == 1) kind = SK_FN;
+            else if (was == 2) kind = SK_TY;
+            else if (was == 3) kind = SK_LIB;
+            else if (ns && !call) kind = SK_LIB;
+            else if (IN(w, wn, PHP_KW)) kind = SK_KW;
+            else if (IN(w, wn, PHP_CONST)) kind = SK_CONST;
+            else if (IN(w, wn, PHP_TYPES)) kind = SK_TY;
+            else if (call) kind = SK_FN;
+            else if (st->depth > 0 && e < len && s[e] == ':' && !(e + 1 < len && s[e + 1] == ':')) kind = SK_VAR;   // f(name: $x)
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!arrow && !scope) {
+                if (wn == 8 && memcmp(w, "function", 8) == 0) decl = 1;
+                else if ((wn == 5 && memcmp(w, "class", 5) == 0) || (wn == 9 && memcmp(w, "interface", 9) == 0) ||
+                         (wn == 5 && memcmp(w, "trait", 5) == 0) || (wn == 4 && memcmp(w, "enum", 4) == 0)) decl = 2;
+                else if (wn == 9 && memcmp(w, "namespace", 9) == 0) decl = 3;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -2901,6 +3168,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_JS:     lex_js(out, line, len, st, 0);  break;
         case SYN_TS:     lex_js(out, line, len, st, 1);  break;
         case SYN_R:      lex_r(out, line, len, st);      break;
+        case SYN_PHP:    lex_php(out, line, len, st);    break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
