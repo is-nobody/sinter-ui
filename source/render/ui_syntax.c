@@ -49,6 +49,8 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "bash") || ieq(name, len, "sh") ||
         ieq(name, len, "shell") || ieq(name, len, "zsh")) return SYN_BASH;
     if (ieq(name, len, "c") || ieq(name, len, "h")) return SYN_C;
+    if (ieq(name, len, "js") || ieq(name, len, "javascript") || ieq(name, len, "mjs") ||
+        ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -818,6 +820,267 @@ static void lex_bash(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// JavaScript
+static const char* const JS_KW[]      = { "break", "case", "catch", "continue", "default", "do", "else", "export",
+                                          "finally", "for", "if", "import", "return", "switch", "throw", "try",
+                                          "while", "with", "yield", "await", "debugger" };
+static const char* const JS_DECL[]    = { "class", "const", "let", "var", "function", "extends", "static", "async",
+                                          "new", "this", "super", "typeof", "instanceof", "in", "delete", "void",
+                                          "true", "false", "null", "undefined", "NaN", "Infinity" };
+static const char* const JS_LIB[]     = { "Math", "JSON", "Reflect", "Intl", "Atomics", "console", "window",
+                                          "document", "globalThis", "process", "module", "exports" };
+// words after which a '/' starts a regex instead of a division
+static const char* const JS_VALUE_KW[] = { "return", "typeof", "instanceof", "in", "new", "delete", "void", "throw",
+                                           "case", "do", "else", "yield", "await" };
+
+static int js_ident0(int c) { return is_ident0(c) || c == '$'; }
+static int js_word(int c)   { return is_word(c) || c == '$'; }
+
+// JS_ESCAPE at a backslash: \xHH, \uHHHH, \u{...}, or one character; returns end
+static int js_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    int c = (unsigned char)s[p];
+    if (c == 'x' && p + 2 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]))
+        return p + 3;
+    if (c == 'u') {
+        if (p + 1 < len && s[p + 1] == '{') {
+            for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
+            return p + 1;
+        }
+        if (p + 4 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]) &&
+            is_hex((unsigned char)s[p + 3]) && is_hex((unsigned char)s[p + 4]))
+            return p + 5;
+    }
+    return p + 1;
+}
+
+// JS_NUMBER: 0x / 0o / 0b literals, decimals with '_' separators, exponent, BigInt suffix n
+static int js_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p < len && s[p] == '.') {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    if (p < len && s[p] == 'n') p++;
+    return p;
+}
+
+// single or double quoted string: no interpolation, an unclosed one is flagged on its line
+static int lex_js_string(SynRunList* o, const char* s, int len, int start, int quote) {
+    if (unterminated(s, len, start, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int seg = start;
+    int i = start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = js_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, i + 1);
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+// template text from i up to the closing backtick or a "${". A template may span lines, so an
+// open one is remembered in st->quote ('`') and a "${" pushes a '$' marker that the matching '}' pops.
+static int lex_js_template(SynRunList* o, const char* s, int len, int i, SynState* st) {
+    int seg = i;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = js_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == '$' && i + 1 < len && s[i + 1] == '{' && st->depth < SYN_STACK_MAX) {
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_INTERP, i, i + 2);
+            st->stack[st->depth++] = '$';
+            st->quote = 0;
+            st->js_value = 0;
+            return i + 2;
+        }
+        if (c == '`') {
+            emit(o, SK_STR, seg, i + 1);
+            st->quote = 0;
+            st->js_value = 1;
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = '`';
+    return len;
+}
+
+// JS_REGEX at a '/': body and flags. Returns the end, or -1 when no closing slash is on the line
+// (then the '/' is taken as an operator). A '/' inside [...] does not end the literal.
+static int js_regex_close(const char* s, int len, int i) {
+    int in_class = 0;
+    int p = i + 1;
+    while (p < len) {
+        int c = (unsigned char)s[p];
+        if (c == '\\') { p += 2; continue; }
+        if (c == '[') in_class = 1;
+        else if (c == ']') in_class = 0;
+        else if (c == '/' && !in_class) break;
+        p++;
+    }
+    return p < len ? p : -1;
+}
+
+static int lex_js_regex(SynRunList* o, const char* s, int len, int i) {
+    int close = js_regex_close(s, len, i);
+    if (close < 0) return -1;
+    int seg = i;
+    int p = i + 1;
+    while (p < close) {
+        if (s[p] == '\\') {
+            emit(o, SK_STR, seg, p);
+            emit(o, SK_ESC, p, p + 2);
+            p += 2;
+            seg = p;
+            continue;
+        }
+        p++;
+    }
+    emit(o, SK_STR, seg, close + 1);
+    int e = close + 1;
+    while (e < len && is_word((unsigned char)s[e])) e++;   // flags: g, i, m, s, u, y, d, v
+    emit(o, SK_OPT, close + 1, e);
+    return e;
+}
+
+static void lex_js(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int declarer = 0;                 // previous name was "class": this name is a type
+    if (st->block) {
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    } else if (st->quote == '`') {
+        i = lex_js_template(o, s, len, 0, st);
+        if (st->quote) return;
+    } else if (len >= 2 && s[0] == '#' && s[1] == '!') {
+        emit(o, SK_COM, 0, len);          // node shebang
+        return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) {
+                emit(o, SK_COM, i, len);
+                st->block = 1;
+                return;
+            }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            i = lex_js_string(o, s, len, i, ch);
+            st->js_value = 1;
+            continue;
+        }
+        if (ch == '`') {
+            emit(o, SK_STR, i, i + 1);
+            i = lex_js_template(o, s, len, i + 1, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '}' && st->depth && st->stack[st->depth - 1] == '$') {
+            // closes a "${" inside a template: back to template text
+            st->depth--;
+            emit(o, SK_INTERP, i, i + 1);
+            i = lex_js_template(o, s, len, i + 1, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            st->js_value = ch == ')' || ch == ']' || ch == '}';   // after a value, '/' divides
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = js_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            st->js_value = 1;
+            i = e;
+            continue;
+        }
+        if (ch == '/' && !st->js_value) {
+            int e = lex_js_regex(o, s, len, i);
+            if (e > 0) {
+                st->js_value = 1;
+                i = e;
+                continue;
+            }
+        }
+        if (js_ident0(ch)) {
+            int e = i;
+            while (e < len && js_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            // a name right after '.' is a property: keywords and globals do not apply
+            int prop = i > 0 && s[i - 1] == '.' && !(i >= 3 && s[i - 2] == '.' && s[i - 3] == '.');
+            int was_decl = declarer;
+            int call = is_call(s, len, e);
+            int kind;
+            declarer = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (IN(w, wn, JS_KW)) kind = SK_KW;
+            else if (IN(w, wn, JS_DECL)) kind = SK_CONST;
+            else if (IN(w, wn, JS_LIB)) kind = SK_LIB;
+            else if (was_decl) kind = SK_TY;
+            else if (w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes, constructors
+            else if (call) kind = SK_FN;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            declarer = !prop && wn == 5 && memcmp(w, "class", 5) == 0;
+            st->js_value = !(!prop && IN(w, wn, JS_VALUE_KW));
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        if ((ch == '+' || ch == '-') && i + 1 < len && s[i + 1] == ch) {
+            i += 2;                        // ++ / -- keep the value state: "a++ / 2" divides
+            continue;
+        }
+        if (!is_space(ch)) st->js_value = 0;   // operators, separators, '.', '#', etc.
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -827,6 +1090,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_C:      lex_c(out, line, len, st, 0);   break;
         case SYN_CPP:    lex_c(out, line, len, st, 1);   break;
         case SYN_BASH:   lex_bash(out, line, len, st);   break;
+        case SYN_JS:     lex_js(out, line, len, st);     break;
         default:         break;
     }
     // trailing plain text up to the end of the line
