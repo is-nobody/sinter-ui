@@ -60,6 +60,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "fs") || ieq(name, len, "fsx") || ieq(name, len, "fsi") || ieq(name, len, "fsharp")) return SYN_FSHARP;
     if (ieq(name, len, "dart")) return SYN_DART;
     if (ieq(name, len, "kt") || ieq(name, len, "kts") || ieq(name, len, "kotlin")) return SYN_KOTLIN;
+    if (ieq(name, len, "swift")) return SYN_SWIFT;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -4577,6 +4578,231 @@ static void lex_kt(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Swift
+static const char* const SW_KW[]    = { "break", "case", "catch", "continue", "default", "defer", "do", "else",
+                                        "fallthrough", "for", "guard", "if", "in", "repeat", "return", "switch", "throw",
+                                        "try", "where", "while", "await" };
+static const char* const SW_CONST[] = { "as", "associatedtype", "actor", "any", "async", "class", "convenience",
+                                        "deinit", "dynamic", "enum", "extension", "fileprivate", "final", "func", "import",
+                                        "indirect", "init", "inout", "internal", "is", "isolated", "lazy", "let", "mutating",
+                                        "nonmutating", "nonisolated", "open", "operator", "optional", "override",
+                                        "precedencegroup", "private", "protocol", "public", "required", "rethrows", "some",
+                                        "static", "struct", "subscript", "super", "throws", "typealias", "unowned", "var",
+                                        "weak", "false", "nil", "self", "Self", "true" };
+
+// escape at the backslash s[i] in a string: \n, \", \u{1F600} or one character; returns end
+static int sw_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') {
+        for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
+        return p + 1;
+    }
+    return p + 1;
+}
+
+// body of a string from 'from'. triple: closed by """ (multi-line); otherwise by '"' on this line.
+// \(expr) is an interpolation. An open triple-quoted string stays in st->quote with st->sw_triple set.
+static int sw_str_body(SynRunList* o, const char* s, int len, int seg, int from, int triple, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (c == '\\' && k + 1 < len) {
+            if (s[k + 1] == '(') {
+                int e = ps_group_end(s, len, k + 1, '(', ')');
+                if (e > 0) {
+                    emit(o, SK_STR, seg, k);
+                    emit(o, SK_INTERP, k, e);
+                    k = e;
+                    seg = e;
+                    continue;
+                }
+            }
+            int e = sw_escape_end(s, len, k);
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, e);
+            k = e;
+            seg = e;
+            continue;
+        }
+        if (c == '"') {
+            if (!triple) {
+                emit(o, SK_STR, seg, k + 1);
+                st->quote = 0;
+                return k + 1;
+            }
+            if (k + 2 < len && s[k + 1] == '"' && s[k + 2] == '"') {
+                emit(o, SK_STR, seg, k + 3);
+                st->quote = 0;
+                st->sw_triple = 0;
+                return k + 3;
+            }
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (triple) {
+        st->quote = '"';
+        st->sw_triple = 1;
+    }
+    return len;
+}
+
+// SW_NUMBER: hex, octal and binary with '_', decimal with fraction and exponent
+static int sw_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        return p;
+    }
+    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+        p++;
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    }
+    int e = exp_end(s, len, p);
+    if (e >= 0) p = e;
+    return p;
+}
+
+// a label argument: name: value inside a call, where the name follows '(' or ','
+static int sw_named_arg(const char* s, int start, int len, int e) {
+    int p = start - 1;
+    while (p >= 0 && is_space((unsigned char)s[p])) p--;
+    if (p < 0 || (s[p] != '(' && s[p] != ',')) return 0;
+    return e < len && s[e] == ':' && !(e + 1 < len && s[e + 1] == ':');
+}
+
+static void lex_swift(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                         // 1: func name, 2: type name, 3: import
+    if (st->block) {                      // /* ... */ comments nest, as in Rust
+        i = rs_comment_body(o, s, len, 0, 0, st->rs_depth, st);
+        if (st->block) return;
+    } else if (st->quote) {               // a multi-line string from the line above
+        st->quote = 0;
+        i = sw_str_body(o, s, len, 0, 0, 1, st);
+        if (st->quote) return;
+    } else if (len >= 2 && s[0] == '#' && s[1] == '!') {
+        emit(o, SK_COM, 0, len);          // script shebang
+        return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            i = rs_comment_body(o, s, len, i, i + 2, 1, st);
+            if (st->block) return;
+            continue;
+        }
+        if (ch == '"') {
+            if (i + 2 < len && s[i + 1] == '"' && s[i + 2] == '"') {          // """ multi-line string
+                emit(o, SK_STR, i, i + 3);
+                i = sw_str_body(o, s, len, i + 3, i + 3, 1, st);
+            } else {
+                if (unterminated(s, len, i, '"')) {
+                    emit(o, SK_BAD, i, len);
+                    return;
+                }
+                i = sw_str_body(o, s, len, i, i + 1, 0, st);
+            }
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '#') {
+            int n = 0;                                                        // #"raw"#, ##"raw"##
+            while (i + n < len && s[i + n] == '#') n++;
+            if (i + n < len && s[i + n] == '"') {
+                int q = i + n + 1;
+                int k = q;
+                while (k < len) {
+                    if (s[k] == '"') {
+                        int m = 0;
+                        while (m < n && k + 1 + m < len && s[k + 1 + m] == '#') m++;
+                        if (m == n) { k = k + 1 + n; break; }
+                    }
+                    k++;
+                }
+                if (k > len) k = len;
+                emit(o, SK_STR, i, k);
+                i = k;
+                continue;
+            }
+            if (i + 1 < len && is_ident0((unsigned char)s[i + 1])) {         // #if, #selector, #available
+                int e = i + 1;
+                while (e < len && is_word((unsigned char)s[e])) e++;
+                emit(o, SK_PP, i, e);
+                i = e;
+                continue;
+            }
+        }
+        if (ch == '@' && i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // @escaping, @MainActor
+            int e = i + 1;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            emit(o, SK_PP, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '$' && i + 1 < len && is_dig((unsigned char)s[i + 1])) {   // $0, $1: closure arguments
+            int e = i + 1;
+            while (e < len && is_dig((unsigned char)s[e])) e++;
+            emit(o, SK_VAR, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]) && !(i > 0 && s[i - 1] == '.'))) {
+            int e = sw_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            int prop = i > 0 && s[i - 1] == '.';                              // obj.name, .implicitMember
+            int named = st->depth > 0 && st->stack[st->depth - 1] == ')' && !prop && sw_named_arg(s, i, len, e);
+            int call = is_call(s, len, e);
+            int was = decl;
+            int kind;
+            decl = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (named) kind = SK_VAR;
+            else if (was == 1) kind = SK_FN;
+            else if (was == 2) kind = SK_TY;
+            else if (was == 3) kind = SK_LIB;
+            else if (IN(w, wn, SW_KW)) kind = SK_KW;
+            else if (IN(w, wn, SW_CONST)) kind = SK_CONST;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // String, Counter(
+            else if (call) kind = SK_FN;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop) {
+                if (wn == 4 && memcmp(w, "func", 4) == 0) decl = 1;
+                else if ((wn == 5 && memcmp(w, "class", 5) == 0) || (wn == 6 && memcmp(w, "struct", 6) == 0) ||
+                         (wn == 4 && memcmp(w, "enum", 4) == 0) || (wn == 8 && memcmp(w, "protocol", 8) == 0) ||
+                         (wn == 9 && memcmp(w, "extension", 9) == 0) || (wn == 5 && memcmp(w, "actor", 5) == 0) ||
+                         (wn == 9 && memcmp(w, "typealias", 9) == 0))
+                    decl = 2;
+                else if (wn == 6 && memcmp(w, "import", 6) == 0) decl = 3;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -4597,6 +4823,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_FSHARP: lex_fs(out, line, len, st);     break;
         case SYN_DART:   lex_dart(out, line, len, st);   break;
         case SYN_KOTLIN: lex_kt(out, line, len, st);     break;
+        case SYN_SWIFT:  lex_swift(out, line, len, st);  break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
