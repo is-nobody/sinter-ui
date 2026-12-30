@@ -64,6 +64,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "m") || ieq(name, len, "objc") || ieq(name, len, "objective-c")) return SYN_OBJC;
     if (ieq(name, len, "mm") || ieq(name, len, "objcpp") || ieq(name, len, "objc++") || ieq(name, len, "objective-c++")) return SYN_OBJCPP;
     if (ieq(name, len, "make") || ieq(name, len, "makefile") || ieq(name, len, "mk") || ieq(name, len, "mak")) return SYN_MAKE;
+    if (ieq(name, len, "cmake")) return SYN_CMAKE;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -5031,6 +5032,236 @@ static void lex_mk(SynRunList* o, const char* s, int len, SynState* st) {
     st->mk_cont = (uint8_t)(cont ? (recipe ? 1 : 2) : 0);
 }
 
+// a word made of digits and dots: 3.20, 17
+static int all_digits_or_dots(const char* w, int n) {
+    if (n == 0) return 0;
+    for (int k = 0; k < n; k++) if (!is_dig((unsigned char)w[k]) && w[k] != '.') return 0;
+    return 1;
+}
+
+// CMake (commands are case-insensitive)
+static const char* const CM_KW[]  = { "break", "continue", "else", "elseif", "endforeach", "endfunction", "endif",
+                                      "endmacro", "endwhile", "foreach", "function", "if", "macro", "return", "while",
+                                      "endwhile" };
+static const char* const CM_LIB[] = { "add_compile_definitions", "add_compile_options", "add_custom_command",
+                                      "add_custom_target", "add_definitions", "add_executable", "add_library",
+                                      "add_link_options", "add_subdirectory", "add_test", "cmake_minimum_required",
+                                      "cmake_policy", "configure_file", "enable_testing", "execute_process", "export",
+                                      "fetchcontent_declare", "fetchcontent_makeavailable", "file", "find_library",
+                                      "find_package", "find_path", "find_program", "get_filename_component", "include",
+                                      "include_directories", "include_guard", "install", "link_directories",
+                                      "list", "mark_as_advanced", "message", "option", "project", "separate_arguments",
+                                      "set", "set_property", "set_source_files_properties", "set_target_properties",
+                                      "string", "target_compile_definitions", "target_compile_features",
+                                      "target_compile_options", "target_include_directories", "target_link_directories",
+                                      "target_link_libraries", "target_link_options", "target_sources", "try_compile",
+                                      "unset", "install_targets" };
+// bare argument words with a fixed meaning
+static const char* const CM_CONST[] = { "and", "as", "false", "imported", "interface", "languages", "not", "off", "on",
+                                        "or", "private", "public", "required", "static", "shared", "module", "true",
+                                        "components", "in", "lists", "parent_scope", "version" };
+
+// a quoted argument from 'from' (after the opening quote): \n escapes and ${VAR} are colored; open ones stay in st->quote
+static int cm_quoted(SynRunList* o, const char* s, int len, int seg, int from, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (c == '\\' && k + 1 < len) {
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        if (c == '$' && k + 1 < len && s[k + 1] == '{') {
+            int e = ps_group_end(s, len, k + 1, '{', '}');
+            if (e > 0) {
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_VAR, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (c == '$' && k + 1 < len) {
+            int n = k + 1;
+            while (n < len && is_word((unsigned char)s[n])) n++;
+            int env = n - k - 1 == 3 && memcmp(s + k + 1, "ENV", 3) == 0;
+            int cache = n - k - 1 == 5 && memcmp(s + k + 1, "CACHE", 5) == 0;
+            if (n < len && s[n] == '{' && (env || cache)) {
+                int e = ps_group_end(s, len, n, '{', '}');
+                if (e > 0) {
+                    emit(o, SK_STR, seg, k);
+                    emit(o, SK_VAR, k, e);
+                    k = e;
+                    seg = e;
+                    continue;
+                }
+            }
+            if (s[k + 1] == '<') {
+                int e = k + 2, d = 1;
+                while (e < len && d > 0) {
+                    if (s[e] == '<') d++;
+                    else if (s[e] == '>') d--;
+                    e++;
+                }
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_INTERP, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (c == '"') {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = '"';
+    return len;
+}
+
+static void lex_cmake(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int first = 1;                      // nothing but blanks so far: a command name may start here
+    int var_next = 0;                   // the next argument is a variable name (set, option, unset)
+    int target_next = 0;                // the next argument is a target or function name
+    if (st->lua_long == 1) {            // a #[[ ... ]] comment from the line above
+        int end = lua_long_close(s, len, 0, st->lua_level);
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end);
+        st->lua_long = 0;
+        i = end;
+        first = 0;
+    } else if (st->lua_long == 2) {     // a [==[ ... ]==] argument from the line above
+        int end = lua_long_close(s, len, 0, st->lua_level);
+        if (end < 0) { emit(o, SK_STR, 0, len); return; }
+        emit(o, SK_STR, 0, end);
+        st->lua_long = 0;
+        i = end;
+        first = 0;
+    } else if (st->quote == '"') {      // a quoted argument from the line above
+        i = cm_quoted(o, s, len, 0, 0, st);
+        if (st->quote) return;
+        first = 0;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch)) { i++; continue; }
+        if (ch == '#') {
+            if (i + 1 < len && s[i + 1] == '[') {                    // #[[ block comment ]]
+                int lvl = lua_long_level(s, len, i + 1);
+                if (lvl >= 0) {
+                    int end = lua_long_close(s, len, i + 3 + lvl, lvl);
+                    if (end < 0) {
+                        emit(o, SK_COM, i, len);
+                        st->lua_long = 1;
+                        st->lua_level = (uint8_t)lvl;
+                        return;
+                    }
+                    emit(o, SK_COM, i, end);
+                    i = end;
+                    continue;
+                }
+            }
+            emit(o, SK_COM, i, len);
+            return;
+        }
+        if (ch == '"') {
+            i = cm_quoted(o, s, len, i, i + 1, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '[') {                                               // [[ ... ]] bracket argument
+            int lvl = lua_long_level(s, len, i);
+            if (lvl >= 0) {
+                int end = lua_long_close(s, len, i + 2 + lvl, lvl);
+                if (end < 0) {
+                    emit(o, SK_STR, i, len);
+                    st->lua_long = 2;
+                    st->lua_level = (uint8_t)lvl;
+                    return;
+                }
+                emit(o, SK_STR, i, end);
+                i = end;
+                continue;
+            }
+        }
+        if (ch == '$') {                                               // ${VAR}, $ENV{X}, $CACHE{X}, $<genex>
+            int n = i + 1;
+            while (n < len && is_word((unsigned char)s[n])) n++;
+            if (n < len && s[n] == '{' && (n == i + 1 || (n - i - 1 >= 3 && (memcmp(s + i + 1, "ENV", 3) == 0 || memcmp(s + i + 1, "CACHE", 5) == 0)))) {
+                int e = ps_group_end(s, len, n, '{', '}');
+                if (e < 0) e = len;
+                emit(o, SK_VAR, i, e);
+                i = e;
+                continue;
+            }
+            if (i + 1 < len && s[i + 1] == '<') {                     // $<CONFIG:Debug>
+                int e = i + 2, d = 1;
+                while (e < len && d > 0) {
+                    if (s[e] == '<') d++;
+                    else if (s[e] == '>') d--;
+                    e++;
+                }
+                emit(o, SK_INTERP, i, e);
+                i = e;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (ch == '\\' && i + 1 < len) {                               // \$ \" \\ escapes in arguments
+            emit(o, SK_ESC, i, i + 2);
+            i += 2;
+            continue;
+        }
+        if (ch == '(' || ch == ')') {
+            bracket(o, st, ch, 0, 0, i);
+            i++;
+            first = 0;
+            continue;
+        }
+        if (ch == ';') { i++; first = 0; continue; }
+        // a word: a command name or an unquoted argument
+        int e = i;
+        while (e < len && !is_space((unsigned char)s[e]) && !strchr("()#;\"$\\[", s[e])) e++;
+        if (e == i) { i++; continue; }
+        const char* w = s + i;
+        int wn = e - i;
+        int j = e;
+        while (j < len && is_space((unsigned char)s[j])) j++;
+        if (first && j < len && s[j] == '(') {                         // command(args)
+            int kind;
+            if (ps_in_bat(w, wn, CM_KW, sizeof(CM_KW) / sizeof(CM_KW[0]))) kind = SK_KW;
+            else if (ps_in_bat(w, wn, CM_LIB, sizeof(CM_LIB) / sizeof(CM_LIB[0]))) kind = SK_LIB;
+            else kind = SK_FN;
+            emit(o, kind, i, e);
+            var_next = ieq(w, wn, "set") || ieq(w, wn, "option") || ieq(w, wn, "unset");
+            target_next = ieq(w, wn, "project") || ieq(w, wn, "add_executable") || ieq(w, wn, "add_library") ||
+                          ieq(w, wn, "add_custom_target") || ieq(w, wn, "add_test") || ieq(w, wn, "function") ||
+                          ieq(w, wn, "macro");
+        } else {
+            int kind;
+            if (var_next) kind = SK_VAR;
+            else if (target_next) kind = SK_FN;
+            else if (ps_in_bat(w, wn, CM_CONST, sizeof(CM_CONST) / sizeof(CM_CONST[0]))) kind = SK_CONST;
+            else if (all_digits_or_dots(w, wn)) kind = SK_NUM;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            emit(o, kind, i, e);
+            var_next = 0;
+            target_next = 0;
+        }
+        first = 0;
+        i = e;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -5055,6 +5286,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_OBJC:   lex_c(out, line, len, st, 3);   break;
         case SYN_OBJCPP: lex_c(out, line, len, st, 4);   break;
         case SYN_MAKE:   lex_mk(out, line, len, st);     break;
+        case SYN_CMAKE:  lex_cmake(out, line, len, st);  break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
