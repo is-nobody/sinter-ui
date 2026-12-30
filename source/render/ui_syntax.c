@@ -56,6 +56,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "java")) return SYN_JAVA;
     if (ieq(name, len, "cs") || ieq(name, len, "csharp") || ieq(name, len, "c#")) return SYN_CSHARP;
     if (ieq(name, len, "go") || ieq(name, len, "golang")) return SYN_GO;
+    if (ieq(name, len, "rs") || ieq(name, len, "rust")) return SYN_RUST;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -2087,6 +2088,268 @@ static void lex_go(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Rust
+static const char* const RS_KW[]    = { "async", "await", "break", "continue", "else", "for", "if", "in", "loop",
+                                        "match", "return", "while" };
+static const char* const RS_DECL[]  = { "as", "const", "crate", "dyn", "enum", "extern", "false", "fn", "impl", "let",
+                                        "mod", "move", "mut", "pub", "ref", "self", "Self", "static", "struct", "super",
+                                        "trait", "true", "type", "unsafe", "use", "where" };
+static const char* const RS_TYPES[] = { "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize",
+                                        "u8", "u16", "u32", "u64", "u128", "usize" };
+// crate roots: "std::collections" colors std as a library
+static const char* const RS_LIB[]   = { "alloc", "core", "std" };
+
+// RS_NUMBER: 0x / 0o / 0b literals, decimal with '_', a fraction only when a digit follows the '.'
+// (so 0..n is a range), exponent, then a type suffix such as u8, i64, f32, usize
+static int rs_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    while (p < len && is_word((unsigned char)s[p])) p++;
+    return p;
+}
+
+// RS_ESCAPE at a backslash: \n, \x41, \u{1F600}; returns end
+static int rs_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    if (s[p] == 'x' && p + 2 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]))
+        return p + 3;
+    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') {
+        for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
+        return p + 1;
+    }
+    return p + 1;
+}
+
+// char literal starting at the quote s[i]: returns its end, or -1 when it is not one (a lifetime, say)
+static int rs_char_end(const char* s, int len, int i) {
+    if (i + 1 >= len) return -1;
+    if (s[i + 1] == '\\') {
+        int e = rs_escape_end(s, len, i + 1);
+        return (e < len && s[e] == '\'') ? e + 1 : -1;
+    }
+    if (s[i + 1] == '\'') return -1;
+    int c = (unsigned char)s[i + 1];
+    int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;   // UTF-8 length
+    int q = i + 1 + n;
+    return (q < len && s[q] == '\'') ? q + 1 : -1;
+}
+
+// "..." body from 'from'. Rust strings may contain line breaks, so an open one stays in st->quote ('"').
+static int rs_str_body(SynRunList* o, const char* s, int len, int seg, int from, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (c == '\\' && k + 1 < len) {
+            int e = rs_escape_end(s, len, k);
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, e);
+            k = e;
+            seg = e;
+            continue;
+        }
+        if (c == '"') {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = '"';
+    return len;
+}
+
+// r#"..."# body: closed by a quote followed by 'level' hashes. An open one stays in st->quote ('r').
+static int rs_raw_body(SynRunList* o, const char* s, int len, int seg, int from, int level, SynState* st) {
+    for (int k = from; k < len; k++) {
+        if (s[k] != '"') continue;
+        int n = 0;
+        while (n < level && k + 1 + n < len && s[k + 1 + n] == '#') n++;
+        if (n == level) {
+            emit(o, SK_STR, seg, k + 1 + level);
+            st->quote = 0;
+            return k + 1 + level;
+        }
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = 'r';
+    st->rs_level = (uint8_t)level;
+    return len;
+}
+
+// /* */ comments nest in Rust: 'depth' counts the open ones; an open comment stays in st->block/rs_depth
+static int rs_comment_body(SynRunList* o, const char* s, int len, int seg, int from, int depth, SynState* st) {
+    int k = from;
+    while (k < len) {
+        if (k + 1 < len && s[k] == '/' && s[k + 1] == '*') { depth++; k += 2; continue; }
+        if (k + 1 < len && s[k] == '*' && s[k + 1] == '/') {
+            depth--;
+            k += 2;
+            if (depth == 0) {
+                emit(o, SK_COM, seg, k);
+                st->block = 0;
+                st->rs_depth = 0;
+                return k;
+            }
+            continue;
+        }
+        k++;
+    }
+    emit(o, SK_COM, seg, len);
+    st->block = 1;
+    st->rs_depth = (uint8_t)depth;
+    return len;
+}
+
+static void lex_rs(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                      // 1: fn name, 2: type name, 3: module name
+    if (st->block) {
+        i = rs_comment_body(o, s, len, 0, 0, st->rs_depth, st);
+        if (st->block) return;
+    } else if (st->quote == '"') {
+        i = rs_str_body(o, s, len, 0, 0, st);
+        if (st->quote) return;
+    } else if (st->quote == 'r') {
+        i = rs_raw_body(o, s, len, 0, 0, st->rs_level, st);
+        if (st->quote) return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            i = rs_comment_body(o, s, len, i, i + 2, 1, st);
+            if (st->block) return;
+            continue;
+        }
+        if (ch == '#' && i + 1 < len && (s[i + 1] == '[' || (s[i + 1] == '!' && i + 2 < len && s[i + 2] == '['))) {
+            int e = i + (s[i + 1] == '!' ? 2 : 1);     // #[derive(...)] and #![allow(...)]
+            emit(o, SK_PP, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '"') {
+            i = rs_str_body(o, s, len, i, i + 1, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '\'') {
+            int e = rs_char_end(s, len, i);
+            if (e > 0) {
+                emit(o, SK_STR, i, e);
+                i = e;
+            } else if (i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // lifetime: 'a, 'static
+                int e2 = i + 1;
+                while (e2 < len && is_word((unsigned char)s[e2])) e2++;
+                emit(o, SK_TY, i, e2);
+                i = e2;
+            } else {
+                i++;
+            }
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = rs_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            // r#type: a raw identifier
+            if (wn == 1 && w[0] == 'r' && e + 1 < len && s[e] == '#' && is_ident0((unsigned char)s[e + 1])) {
+                int k = e + 1;
+                while (k < len && is_word((unsigned char)s[k])) k++;
+                emit(o, SK_ID, i, k);
+                i = k;
+                continue;
+            }
+            // r"..", r#".."#, br"..", cr"..": raw strings
+            int raw_pfx = (wn == 1 && w[0] == 'r') || (wn == 2 && (w[0] == 'b' || w[0] == 'c') && w[1] == 'r');
+            if (raw_pfx && e < len && (s[e] == '"' || s[e] == '#')) {
+                int n = 0;
+                while (e + n < len && s[e + n] == '#') n++;
+                if (e + n < len && s[e + n] == '"') {
+                    i = rs_raw_body(o, s, len, i, e + n + 1, n, st);
+                    if (st->quote) return;
+                    continue;
+                }
+            }
+            // b"..", c"..": byte and C strings; b'x': byte literal
+            if (wn == 1 && (w[0] == 'b' || w[0] == 'c') && e < len && s[e] == '"') {
+                i = rs_str_body(o, s, len, i, e + 1, st);
+                if (st->quote) return;
+                continue;
+            }
+            if (wn == 1 && w[0] == 'b' && e < len && s[e] == '\'') {
+                int ce = rs_char_end(s, len, e);
+                if (ce > 0) {
+                    emit(o, SK_STR, i, ce);
+                    i = ce;
+                    continue;
+                }
+            }
+            int prop = i > 0 && s[i - 1] == '.' && !(i >= 2 && s[i - 2] == '.');   // a.b; "0..n" is a range
+            // name! : a macro call (not "name != x")
+            if (!prop && e < len && s[e] == '!' && !(e + 1 < len && s[e + 1] == '=')) {
+                emit(o, SK_PP, i, e);
+                i = e;
+                continue;
+            }
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was == 1) kind = SK_FN;
+            else if (was == 2) kind = SK_TY;
+            else if (was == 3) kind = SK_LIB;
+            else if (IN(w, wn, RS_KW)) kind = SK_KW;
+            else if (IN(w, wn, RS_DECL)) kind = SK_CONST;
+            else if (IN(w, wn, RS_TYPES)) kind = SK_TY;
+            else if (IN(w, wn, RS_LIB)) kind = SK_LIB;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // Some(..), Vec, Foo
+            else if (call) kind = SK_FN;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop) {
+                if (wn == 2 && memcmp(w, "fn", 2) == 0) decl = 1;
+                else if ((wn == 6 && memcmp(w, "struct", 6) == 0) || (wn == 4 && memcmp(w, "enum", 4) == 0) ||
+                         (wn == 5 && memcmp(w, "trait", 5) == 0) || (wn == 4 && memcmp(w, "type", 4) == 0))
+                    decl = 2;
+                else if (wn == 3 && memcmp(w, "mod", 3) == 0) decl = 3;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        if (!is_space(ch)) { /* operators and punctuation: plain */ }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -2102,6 +2365,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
         case SYN_CSHARP: lex_cs(out, line, len, st);     break;
         case SYN_GO:     lex_go(out, line, len, st);     break;
+        case SYN_RUST:   lex_rs(out, line, len, st);     break;
         default:         break;
     }
     // trailing plain text up to the end of the line
