@@ -107,6 +107,14 @@ static int in_list(const char* w, int n, const char* const* list, int count) {
 }
 #define IN(w, n, arr) in_list(w, n, arr, (int)(sizeof(arr) / sizeof(arr[0])))
 
+// as IN, ignoring case (the lists are lowercase)
+static int in_list_ci(const char* w, int n, const char* const* list, int count) {
+    for (int i = 0; i < count; i++)
+        if (ieq(w, n, list[i])) return 1;
+    return 0;
+}
+#define IN_CI(w, n, arr) in_list_ci(w, n, arr, (int)(sizeof(arr) / sizeof(arr[0])))
+
 // output
 static void push_run(SynRunList* o, int kind, int s, int e) {
     if (o->n > 0) {
@@ -180,28 +188,65 @@ static int is_call(const char* s, int len, int e) {
 }
 
 // SINTER_NUMBER: \b\d+(\.\d+)?([eE][+-]?\d+)?\b, backtracking like the regex
+static int digits(const char* s, int len, int p, int hex);
+static int digit_run(const char* s, int len, int p, int hex);
 static int exp_end(const char* s, int len, int p) {
     if (p < len && (s[p] == 'e' || s[p] == 'E')) {
         int q = p + 1;
         if (q < len && (s[q] == '+' || s[q] == '-')) q++;
         if (q < len && is_dig((unsigned char)s[q])) {
-            while (q < len && is_dig((unsigned char)s[q])) q++;
+            q = digit_run(s, len, q, 0);
             return q;
         }
     }
     return -1;
 }
+// the n characters after s[p] are all hex digits
+static int all_hex(const char* s, int len, int p, int n) {
+    for (int k = 1; k <= n; k++)
+        if (p + k >= len || !is_hex((unsigned char)s[p + k])) return 0;
+    return 1;
+}
+
+// \u{...} escape: the index after its '}' on this line, or p + 1 when it does not close
+static int brace_end(const char* s, int len, int p) {
+    for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
+    return p + 1;
+}
+
+// plain runs of digits (decimal, or hex when hex != 0), without '_' separators
+static int digit_run(const char* s, int len, int p, int hex) {
+    while (p < len && (hex ? is_hex : is_dig)((unsigned char)s[p])) p++;
+    return p;
+}
+
+// digits (decimal, or hex when hex != 0) with '_' separators, from p
+static int digits(const char* s, int len, int p, int hex) {
+    while (p < len && (s[p] == '_' || (hex ? is_hex : is_dig)((unsigned char)s[p]))) p++;
+    return p;
+}
+
+// the decimal body shared by most languages: digits, an optional fraction, an optional exponent.
+// dot_digit: the '.' only starts a fraction when a digit follows it (so 1.foo stays 1 . foo)
+static int dec_tail(const char* s, int len, int p, int dot_digit) {
+    p = digits(s, len, p, 0);
+    if (p < len && s[p] == '.' && (!dot_digit || (p + 1 < len && is_dig((unsigned char)s[p + 1]))))
+        p = digits(s, len, p + 1, 0);
+    int e = exp_end(s, len, p);
+    return e >= 0 ? e : p;
+}
+
 static int boundary(const char* s, int len, int p) {
     return p >= len || !is_word((unsigned char)s[p]);
 }
 static int sinter_number(const char* s, int len, int i) {
     if (i > 0 && is_word((unsigned char)s[i - 1])) return -1;
     int j = i;
-    while (j < len && is_dig((unsigned char)s[j])) j++;
+    j = digit_run(s, len, j, 0);
     int frac_end = -1;
     if (j < len && s[j] == '.' && j + 1 < len && is_dig((unsigned char)s[j + 1])) {
         int m = j + 1;
-        while (m < len && is_dig((unsigned char)s[m])) m++;
+        m = digit_run(s, len, m, 0);
         frac_end = m;
     }
     int bases[2] = { frac_end, j };
@@ -243,34 +288,41 @@ static int unterminated(const char* s, int len, int start, int quote) {
     }
 }
 
-static int lex_sinter_string(SynRunList* o, const char* s, int len, int start, int quote) {
-    if (unterminated(s, len, start, quote)) {
-        emit(o, SK_BAD, start, len);
-        return len;
-    }
-    int seg = start;                  // string text not yet emitted starts here
-    int i = start + 1;
+// the escape at the backslash s[i] ends at the returned index
+typedef int (*EscFn)(const char* s, int len, int i);
+// an extra span at s[i] (format specifier, interpolation), or -1 / i when there is none
+typedef int (*ExtraFn)(const char* s, int len, int i, int quote);
+
+// the body of a literal from 'from' up to its closer 'quote' on this line, with seg the first uncolored byte.
+// esc colors escapes; extra (may be NULL) claims spans first and colors them as extra_kind.
+// Returns the index after the closer (closed = 1) or len (closed = 0, the literal runs on).
+static int body_run(SynRunList* o, const char* s, int len, int seg, int from, int quote,
+                    EscFn esc, ExtraFn extra, int extra_kind, int* closed) {
+    int i = from;
+    *closed = 0;
     while (i < len) {
         int c = (unsigned char)s[i];
         if (c == '\\' && i + 1 < len) {
+            int e = esc(s, len, i);
             emit(o, SK_STR, seg, i);
-            emit(o, SK_ESC, i, i + 2);
-            i += 2;
-            seg = i;
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
             continue;
         }
-        if (quote == '"' && c == '{') {
-            int e = sinter_interp(s, len, i);
-            if (e > 0) {
+        if (extra) {
+            int e = extra(s, len, i, quote);
+            if (e > i) {
                 emit(o, SK_STR, seg, i);
-                emit(o, SK_INTERP, i, e);
+                emit(o, extra_kind, i, e);
                 i = e;
-                seg = i;
+                seg = e;
                 continue;
             }
         }
         if (c == quote) {
             emit(o, SK_STR, seg, i + 1);
+            *closed = 1;
             return i + 1;
         }
         i++;
@@ -279,13 +331,30 @@ static int lex_sinter_string(SynRunList* o, const char* s, int len, int start, i
     return len;
 }
 
+// quoted literal from start (its opening quote) on one line; an unclosed one is flagged on its line
+static int lex_quoted(SynRunList* o, const char* s, int len, int start, int quote,
+                      EscFn esc, ExtraFn extra, int extra_kind) {
+    if (unterminated(s, len, start, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int closed;
+    return body_run(o, s, len, start, start + 1, quote, esc, extra, extra_kind, &closed);
+}
+
+// Sinter: \x escapes are two bytes; {expr} interpolates inside double quotes only
+static int esc_pair(const char* s, int len, int i) { (void)s; (void)len; return i + 2; }
+static int sinter_extra(const char* s, int len, int i, int quote) {
+    return quote == '"' && s[i] == '{' ? sinter_interp(s, len, i) : -1;
+}
+
 static void lex_sinter(SynRunList* o, const char* s, int len, SynState* st) {
     if (len >= 2 && s[0] == '#' && s[1] == '!') { emit(o, SK_COM, 0, len); return; }
     int i = 0;
     while (i < len) {
         int ch = (unsigned char)s[i];
         if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
-        if (ch == '"' || ch == '\'') { i = lex_sinter_string(o, s, len, i, ch); continue; }
+        if (ch == '"' || ch == '\'') { i = lex_quoted(o, s, len, i, ch, esc_pair, sinter_extra, SK_INTERP); continue; }
         if (ch == '(' || ch == ')' || ch == '[' || ch == ']') {
             bracket(o, st, ch, 0, 1, i);
             i++;
@@ -388,7 +457,7 @@ static int c_char_end(const char* s, int len, int i) {
         if (q >= len) return -1;
         if (s[q] == 'x' && q + 1 < len && is_hex((unsigned char)s[q + 1])) {
             r = q + 1;
-            while (r < len && is_hex((unsigned char)s[r])) r++;
+            r = digit_run(s, len, r, 1);
         } else if (is_oct((unsigned char)s[q])) {
             r = q;
             for (int k = 0; k < 3 && r < len && is_oct((unsigned char)s[r]); k++) r++;
@@ -409,7 +478,7 @@ static int c_escape_end(const char* s, int len, int i) {
     int c = (unsigned char)s[p];
     if (c == 'x' && p + 1 < len && is_hex((unsigned char)s[p + 1])) {
         int e = p + 1;
-        while (e < len && is_hex((unsigned char)s[e])) e++;
+        e = digit_run(s, len, e, 1);
         return e;
     }
     if (c == 'u' && p + 4 < len) {
@@ -436,13 +505,13 @@ static int c_format_end(const char* s, int len, int i) {
     int p = i + 1;
     while (p < len && in_set((unsigned char)s[p], "-+ #0")) p++;
     if (p < len && s[p] == '*') p++;
-    else while (p < len && is_dig((unsigned char)s[p])) p++;
+    else p = digit_run(s, len, p, 0);
     if (p < len && s[p] == '.') {
         int q = p + 1;
         if (q < len && s[q] == '*') p = q + 1;
         else if (q < len && is_dig((unsigned char)s[q])) {
             p = q;
-            while (p < len && is_dig((unsigned char)s[p])) p++;
+            p = digit_run(s, len, p, 0);
         }
     }
     if (p + 1 < len && ((s[p] == 'h' && s[p + 1] == 'h') || (s[p] == 'l' && s[p + 1] == 'l'))) p += 2;
@@ -483,47 +552,32 @@ static int c_number_end(const char* s, int len, int i) {
     return p;
 }
 
+static int c_format_extra(const char* s, int len, int i, int quote) {
+    (void)quote;
+    return s[i] == '%' ? c_format_end(s, len, i) : -1;
+}
+
 static int find2(const char* s, int len, int from, char a, char b) {
     for (int i = from; i + 1 < len; i++)
         if (s[i] == a && s[i + 1] == b) return i;
     return -1;
 }
 
-static int lex_c_string(SynRunList* o, const char* s, int len, int start) {
-    if (unterminated(s, len, start, '"')) {
-        emit(o, SK_BAD, start, len);
-        return len;
-    }
-    int seg = start;
-    int i = start + 1;
-    while (i < len) {
-        int c = (unsigned char)s[i];
-        if (c == '\\' && i + 1 < len) {
-            int e = c_escape_end(s, len, i);
-            emit(o, SK_STR, seg, i);
-            emit(o, SK_ESC, i, e);
-            i = e;
-            seg = e;
-            continue;
-        }
-        if (c == '%') {
-            int e = c_format_end(s, len, i);
-            if (e > i) {
-                emit(o, SK_STR, seg, i);
-                emit(o, SK_ESC, i, e);
-                i = e;
-                seg = e;
-                continue;
-            }
-        }
-        if (c == '"') {
-            emit(o, SK_STR, seg, i + 1);
-            return i + 1;
-        }
-        i++;
-    }
-    emit(o, SK_STR, seg, len);
-    return len;
+// a /* */ comment that continues from the line above: the index after it, or -1 when this line does not close it
+static int block_resume(SynRunList* o, const char* s, int len, SynState* st) {
+    int end = find2(s, len, 0, '*', '/');
+    if (end < 0) { emit(o, SK_COM, 0, len); return -1; }
+    emit(o, SK_COM, 0, end + 2);
+    st->block = 0;
+    return end + 2;
+}
+
+// a /* */ comment opening at s[i]: the index after it, or -1 when it runs past this line
+static int block_open(SynRunList* o, const char* s, int len, int i, SynState* st) {
+    int end = find2(s, len, i + 2, '*', '/');
+    if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return -1; }
+    emit(o, SK_COM, i, end + 2);
+    return end + 2;
 }
 
 static const char* const C_DECLARERS[]   = { "struct", "union", "enum" };
@@ -683,11 +737,8 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
     int objc_line = is_objc && len >= 2 && (s[0] == '-' || s[0] == '+') && s[1] == ' ';   // - (void)foo:(int)x
     int objc_decl = objc_line;                 // the method name follows the return type's ')'
     if (st->block) {
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     } else {
         // ^(\s*)(#\s*)([A-Za-z_]\w*)?
         int p = 0;
@@ -733,17 +784,12 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
         int ch = (unsigned char)s[i];
         if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) {
-                emit(o, SK_COM, i, len);
-                st->block = 1;
-                return;
-            }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
-        if (ch == '"') { i = lex_c_string(o, s, len, i); continue; }
+        if (ch == '"') { i = lex_quoted(o, s, len, i, '"', c_escape_end, c_format_extra, SK_ESC); continue; }
         if (ch == '\'') {
             int e = c_char_end(s, len, i);
             if (e > 0) { emit(o, SK_STR, i, e); i = e; }
@@ -1173,17 +1219,10 @@ static int js_word(int c)   { return is_word(c) || c == '$'; }
 static int js_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
-    int c = (unsigned char)s[p];
-    if (c == 'x' && p + 2 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]))
-        return p + 3;
-    if (c == 'u') {
-        if (p + 1 < len && s[p + 1] == '{') {
-            for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
-            return p + 1;
-        }
-        if (p + 4 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]) &&
-            is_hex((unsigned char)s[p + 3]) && is_hex((unsigned char)s[p + 4]))
-            return p + 5;
+    if (s[p] == 'x' && all_hex(s, len, p, 2)) return p + 3;
+    if (s[p] == 'u') {
+        if (p + 1 < len && s[p + 1] == '{') return brace_end(s, len, p);
+        if (all_hex(s, len, p, 4)) return p + 5;
     }
     return p + 1;
 }
@@ -1193,46 +1232,12 @@ static int js_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p < len && s[p] == '.') {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 0);
     }
     if (p < len && s[p] == 'n') p++;
     return p;
-}
-
-// single or double quoted string: no interpolation, an unclosed one is flagged on its line
-static int lex_js_string(SynRunList* o, const char* s, int len, int start, int quote) {
-    if (unterminated(s, len, start, quote)) {
-        emit(o, SK_BAD, start, len);
-        return len;
-    }
-    int seg = start;
-    int i = start + 1;
-    while (i < len) {
-        int c = (unsigned char)s[i];
-        if (c == '\\' && i + 1 < len) {
-            int e = js_escape_end(s, len, i);
-            emit(o, SK_STR, seg, i);
-            emit(o, SK_ESC, i, e);
-            i = e;
-            seg = e;
-            continue;
-        }
-        if (c == quote) {
-            emit(o, SK_STR, seg, i + 1);
-            return i + 1;
-        }
-        i++;
-    }
-    emit(o, SK_STR, seg, len);
-    return len;
 }
 
 // template text from i up to the closing backtick or a "${". A template may span lines, so an
@@ -1326,11 +1331,8 @@ static void lex_js(SynRunList* o, const char* s, int len, SynState* st, int ts) 
     int i = 0;
     int declarer = 0;                 // previous name was "class": this name is a type
     if (st->block) {
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     } else if (st->quote == '`') {
         i = lex_js_template(o, s, len, 0, st);
         if (st->quote) return;
@@ -1343,18 +1345,13 @@ static void lex_js(SynRunList* o, const char* s, int len, SynState* st, int ts) 
         int ch = (unsigned char)s[i];
         if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) {
-                emit(o, SK_COM, i, len);
-                st->block = 1;
-                return;
-            }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
         if (ch == '"' || ch == '\'') {
-            i = lex_js_string(o, s, len, i, ch);
+            i = lex_quoted(o, s, len, i, ch, js_escape_end, NULL, 0);
             st->js_value = 1;
             continue;
         }
@@ -1459,15 +1456,9 @@ static int py_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p < len && s[p] == '.') {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 0);
     }
     if (p < len && (s[p] == 'j' || s[p] == 'J')) p++;
     return p;
@@ -1649,13 +1640,13 @@ static int lua_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
         p += 2;
-        while (p < len && is_hex((unsigned char)s[p])) p++;
+        p = digit_run(s, len, p, 1);
         return p;
     }
-    while (p < len && is_dig((unsigned char)s[p])) p++;
+    p = digit_run(s, len, p, 0);
     if (p < len && s[p] == '.') {
         p++;
-        while (p < len && is_dig((unsigned char)s[p])) p++;
+        p = digit_run(s, len, p, 0);
     }
     int e = exp_end(s, len, p);
     if (e >= 0) p = e;
@@ -1680,36 +1671,12 @@ static int lua_long_close(const char* s, int len, int from, int level) {
     return -1;
 }
 
-// short string: escapes \n, \\, \65 (up to 3 decimal digits), ...; an unclosed one is flagged on its line
-static int lex_lua_string(SynRunList* o, const char* s, int len, int start, int quote) {
-    if (unterminated(s, len, start, quote)) {
-        emit(o, SK_BAD, start, len);
-        return len;
-    }
-    int seg = start;
-    int i = start + 1;
-    while (i < len) {
-        int c = (unsigned char)s[i];
-        if (c == '\\' && i + 1 < len) {
-            int e = i + 2;
-            if (is_dig((unsigned char)s[i + 1])) {
-                e = i + 1;
-                for (int k = 0; k < 3 && e < len && is_dig((unsigned char)s[e]); k++) e++;
-            }
-            emit(o, SK_STR, seg, i);
-            emit(o, SK_ESC, i, e);
-            i = e;
-            seg = e;
-            continue;
-        }
-        if (c == quote) {
-            emit(o, SK_STR, seg, i + 1);
-            return i + 1;
-        }
-        i++;
-    }
-    emit(o, SK_STR, seg, len);
-    return len;
+// Lua: \\ and \n, or \ddd with up to 3 decimal digits (\65)
+static int lua_escape_end(const char* s, int len, int i) {
+    if (!is_dig((unsigned char)s[i + 1])) return i + 2;
+    int e = i + 1;
+    for (int k = 0; k < 3 && e < len && is_dig((unsigned char)s[e]); k++) e++;
+    return e;
 }
 
 static void lex_lua(SynRunList* o, const char* s, int len, SynState* st) {
@@ -1749,7 +1716,7 @@ static void lex_lua(SynRunList* o, const char* s, int len, SynState* st) {
             return;
         }
         if (ch == '"' || ch == '\'') {
-            i = lex_lua_string(o, s, len, i, ch);
+            i = lex_quoted(o, s, len, i, ch, lua_escape_end, NULL, 0);
             continue;
         }
         if (ch == '[') {
@@ -1823,15 +1790,9 @@ static int java_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X' || s[p + 1] == 'b' || s[p + 1] == 'B')) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p < len && s[p] == '.') {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 0);
     }
     if (p < len && in_set((unsigned char)s[p], "lLfFdD")) p++;
     return p;
@@ -1854,34 +1815,6 @@ static int java_escape_end(const char* s, int len, int i) {
         return e;
     }
     return p + 1;
-}
-
-// string or char literal; an unclosed one is flagged on its line
-static int lex_java_string(SynRunList* o, const char* s, int len, int start, int quote) {
-    if (unterminated(s, len, start, quote)) {
-        emit(o, SK_BAD, start, len);
-        return len;
-    }
-    int seg = start;
-    int i = start + 1;
-    while (i < len) {
-        int c = (unsigned char)s[i];
-        if (c == '\\' && i + 1 < len) {
-            int e = java_escape_end(s, len, i);
-            emit(o, SK_STR, seg, i);
-            emit(o, SK_ESC, i, e);
-            i = e;
-            seg = e;
-            continue;
-        }
-        if (c == quote) {
-            emit(o, SK_STR, seg, i + 1);
-            return i + 1;
-        }
-        i++;
-    }
-    emit(o, SK_STR, seg, len);
-    return len;
 }
 
 // text block body from i up to its closing """. An open one is kept in st->quote ('"') for the next line.
@@ -1913,11 +1846,8 @@ static void lex_java(SynRunList* o, const char* s, int len, SynState* st) {
     int i = 0;
     int declarer = 0;                  // previous word was class/interface/enum: this name is a type
     if (st->block) {
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     } else if (st->quote == '"') {     // a text block from the line above
         i = java_text_block(o, s, len, 0, st);
         if (st->quote) return;
@@ -1927,14 +1857,9 @@ static void lex_java(SynRunList* o, const char* s, int len, SynState* st) {
         int ch = (unsigned char)s[i];
         if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) {
-                emit(o, SK_COM, i, len);
-                st->block = 1;
-                return;
-            }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
         if (ch == '"' && i + 2 < len && s[i + 1] == '"' && s[i + 2] == '"') {
@@ -1944,7 +1869,7 @@ static void lex_java(SynRunList* o, const char* s, int len, SynState* st) {
             continue;
         }
         if (ch == '"' || ch == '\'') {
-            i = lex_java_string(o, s, len, i, ch);
+            i = lex_quoted(o, s, len, i, ch, java_escape_end, NULL, 0);
             continue;
         }
         if (ch == '@' && i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // annotation: @Override, @a.B
@@ -2013,15 +1938,9 @@ static int cs_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X' || s[p + 1] == 'b' || s[p + 1] == 'B')) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p < len && s[p] == '.' && p + 1 < len && is_dig((unsigned char)s[p + 1])) {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 1);
     }
     while (p < len && in_set((unsigned char)s[p], "uUlLfFdDmM")) p++;
     return p;
@@ -2032,46 +1951,14 @@ static int cs_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
     int c = (unsigned char)s[p];
-    int want = c == 'u' ? 4 : c == 'U' ? 8 : 0;
-    if (want) {
-        for (int k = 1; k <= want; k++)
-            if (p + k >= len || !is_hex((unsigned char)s[p + k])) return p + 1;
-        return p + 1 + want;
-    }
+    if (c == 'u' && all_hex(s, len, p, 4)) return p + 5;
+    if (c == 'U' && all_hex(s, len, p, 8)) return p + 9;
     if (c == 'x') {
         int e = p + 1;
         for (int k = 0; k < 4 && e < len && is_hex((unsigned char)s[e]); k++) e++;
         return e;
     }
     return p + 1;
-}
-
-// regular "..." or '...' literal; an unclosed one is flagged on its line
-static int lex_cs_quoted(SynRunList* o, const char* s, int len, int start, int quote) {
-    if (unterminated(s, len, start, quote)) {
-        emit(o, SK_BAD, start, len);
-        return len;
-    }
-    int seg = start;
-    int i = start + 1;
-    while (i < len) {
-        int c = (unsigned char)s[i];
-        if (c == '\\' && i + 1 < len) {
-            int e = cs_escape_end(s, len, i);
-            emit(o, SK_STR, seg, i);
-            emit(o, SK_ESC, i, e);
-            i = e;
-            seg = e;
-            continue;
-        }
-        if (c == quote) {
-            emit(o, SK_STR, seg, i + 1);
-            return i + 1;
-        }
-        i++;
-    }
-    emit(o, SK_STR, seg, len);
-    return len;
 }
 
 // body of a verbatim (mode 1), raw (mode 2, closed by a run of 'level' quotes) or interpolated
@@ -2134,11 +2021,8 @@ static void lex_cs(SynRunList* o, const char* s, int len, SynState* st) {
     int bol = 1;       // only blanks so far on this line (for #directives)
     int after_new = 0; // the previous name was "new": a call after it builds a type
     if (st->block) {
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     } else if (st->cs_str) {           // a verbatim or raw string from the line above
         i = cs_string_body(o, s, len, 0, st->cs_str, st->cs_interp, st->cs_level, st);
         if (st->cs_str) return;
@@ -2149,14 +2033,9 @@ static void lex_cs(SynRunList* o, const char* s, int len, SynState* st) {
         int ch = (unsigned char)s[i];
         if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) {
-                emit(o, SK_COM, i, len);
-                st->block = 1;
-                return;
-            }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
         if (ch == '#' && bol) {        // #region, #if, #pragma ...
@@ -2196,7 +2075,7 @@ static void lex_cs(SynRunList* o, const char* s, int len, SynState* st) {
             continue;
         }
         if (ch == '"' || ch == '\'') {
-            i = lex_cs_quoted(o, s, len, i, ch);
+            i = lex_quoted(o, s, len, i, ch, cs_escape_end, NULL, 0);
             bol = 0;
             continue;
         }
@@ -2272,27 +2151,21 @@ static int go_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
         if (p < len && s[p] == '.') {
             p++;
-            while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+            p = digits(s, len, p, 1);
         }
         if (p < len && (s[p] == 'p' || s[p] == 'P')) {
             p++;
             if (p < len && (s[p] == '+' || s[p] == '-')) p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+            p = digits(s, len, p, 0);
         }
     } else if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "bBoO")) {
         p += 2;
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 0);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p < len && s[p] == '.') {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 0);
     }
     if (p < len && s[p] == 'i') p++;
     return p;
@@ -2303,46 +2176,15 @@ static int go_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
     int c = (unsigned char)s[p];
-    int hex = c == 'x' ? 2 : c == 'u' ? 4 : c == 'U' ? 8 : 0;
-    if (hex) {
-        for (int k = 1; k <= hex; k++)
-            if (p + k >= len || !is_hex((unsigned char)s[p + k])) return p + 1;
-        return p + 1 + hex;
-    }
+    if (c == 'x' && all_hex(s, len, p, 2)) return p + 3;
+    if (c == 'u' && all_hex(s, len, p, 4)) return p + 5;
+    if (c == 'U' && all_hex(s, len, p, 8)) return p + 9;
     if (is_oct(c)) {
         int e = p;
         for (int k = 0; k < 3 && e < len && is_oct((unsigned char)s[e]); k++) e++;
         return e;
     }
     return p + 1;
-}
-
-// interpreted "..." string or rune 'x' literal on one line; an unclosed one is flagged
-static int lex_go_quoted(SynRunList* o, const char* s, int len, int start, int quote) {
-    if (unterminated(s, len, start, quote)) {
-        emit(o, SK_BAD, start, len);
-        return len;
-    }
-    int seg = start;
-    int i = start + 1;
-    while (i < len) {
-        int c = (unsigned char)s[i];
-        if (c == '\\' && i + 1 < len) {
-            int e = go_escape_end(s, len, i);
-            emit(o, SK_STR, seg, i);
-            emit(o, SK_ESC, i, e);
-            i = e;
-            seg = e;
-            continue;
-        }
-        if (c == quote) {
-            emit(o, SK_STR, seg, i + 1);
-            return i + 1;
-        }
-        i++;
-    }
-    emit(o, SK_STR, seg, len);
-    return len;
 }
 
 // raw `...` string: no escapes, may span lines. Searched from 'from'; the span starts at 'seg'.
@@ -2364,11 +2206,8 @@ static void lex_go(SynRunList* o, const char* s, int len, SynState* st) {
     int i = 0;
     int decl = 0;                      // 1: the next name is a function, 2: a type
     if (st->block) {
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     } else if (st->quote == '`') {     // a raw string from the line above
         i = go_raw_body(o, s, len, 0, 0, st);
         if (st->quote) return;
@@ -2378,14 +2217,9 @@ static void lex_go(SynRunList* o, const char* s, int len, SynState* st) {
         int ch = (unsigned char)s[i];
         if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) {
-                emit(o, SK_COM, i, len);
-                st->block = 1;
-                return;
-            }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
         if (ch == '`') {
@@ -2394,7 +2228,7 @@ static void lex_go(SynRunList* o, const char* s, int len, SynState* st) {
             continue;
         }
         if (ch == '"' || ch == '\'') {
-            i = lex_go_quoted(o, s, len, i, ch);
+            i = lex_quoted(o, s, len, i, ch, go_escape_end, NULL, 0);
             continue;
         }
         if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
@@ -2460,15 +2294,9 @@ static int rs_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 1);
     }
     while (p < len && is_word((unsigned char)s[p])) p++;
     return p;
@@ -2478,12 +2306,8 @@ static int rs_number_end(const char* s, int len, int i) {
 static int rs_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
-    if (s[p] == 'x' && p + 2 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]))
-        return p + 3;
-    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') {
-        for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
-        return p + 1;
-    }
+    if (s[p] == 'x' && all_hex(s, len, p, 2)) return p + 3;
+    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') return brace_end(s, len, p);
     return p + 1;
 }
 
@@ -2503,27 +2327,10 @@ static int rs_char_end(const char* s, int len, int i) {
 
 // "..." body from 'from'. Rust strings may contain line breaks, so an open one stays in st->quote ('"').
 static int rs_str_body(SynRunList* o, const char* s, int len, int seg, int from, SynState* st) {
-    int k = from;
-    while (k < len) {
-        int c = (unsigned char)s[k];
-        if (c == '\\' && k + 1 < len) {
-            int e = rs_escape_end(s, len, k);
-            emit(o, SK_STR, seg, k);
-            emit(o, SK_ESC, k, e);
-            k = e;
-            seg = e;
-            continue;
-        }
-        if (c == '"') {
-            emit(o, SK_STR, seg, k + 1);
-            st->quote = 0;
-            return k + 1;
-        }
-        k++;
-    }
-    emit(o, SK_STR, seg, len);
-    st->quote = '"';
-    return len;
+    int closed;
+    int e = body_run(o, s, len, seg, from, '"', rs_escape_end, NULL, 0, &closed);
+    st->quote = closed ? 0 : '"';
+    return e;
 }
 
 // r#"..."# body: closed by a quote followed by 'level' hashes. An open one stays in st->quote ('r').
@@ -2728,15 +2535,9 @@ static int rb_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXbBoO")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 1);
     }
     if (p < len && (s[p] == 'r' || s[p] == 'i') && !(p + 1 < len && is_word((unsigned char)s[p + 1]))) p++;
     return p;
@@ -3023,12 +2824,12 @@ static int rl_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && is_dig((unsigned char)s[p])) p++;
+        p = digit_run(s, len, p, 0);
         if (p < len && s[p] == '.') {
             p++;
-            while (p < len && is_dig((unsigned char)s[p])) p++;
+            p = digit_run(s, len, p, 0);
         }
         int e = exp_end(s, len, p);
         if (e >= 0) p = e;
@@ -3041,38 +2842,18 @@ static int rl_number_end(const char* s, int len, int i) {
 static int rl_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
-    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') {
-        for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
-        return p + 1;
-    }
+    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') return brace_end(s, len, p);
     if (s[p] == 'x' && p + 1 < len && is_hex((unsigned char)s[p + 1])) return p + 2 < len && is_hex((unsigned char)s[p + 2]) ? p + 3 : p + 2;
     return p + 1;
 }
 
 // "..." or '...' body from 'from'. Strings may span lines, so an open one stays in st->quote.
 static int rl_str_body(SynRunList* o, const char* s, int len, int seg, int from, int quote, SynState* st) {
-    int k = from;
-    while (k < len) {
-        int c = (unsigned char)s[k];
-        if (c == '\\' && k + 1 < len) {
-            int e = rl_escape_end(s, len, k);
-            emit(o, SK_STR, seg, k);
-            emit(o, SK_ESC, k, e);
-            k = e;
-            seg = e;
-            continue;
-        }
-        if (c == quote) {
-            emit(o, SK_STR, seg, k + 1);
-            st->quote = 0;
-            return k + 1;
-        }
-        k++;
-    }
-    emit(o, SK_STR, seg, len);
-    st->quote = (uint8_t)quote;
-    st->r_close = 0;
-    return len;
+    int closed;
+    int e = body_run(o, s, len, seg, from, quote, rl_escape_end, NULL, 0, &closed);
+    st->quote = closed ? 0 : (uint8_t)quote;
+    if (!closed) st->r_close = 0;
+    return e;
 }
 
 // r"(...)", r"[...]", r"{...}" with optional dashes: the body ends at the closer, its dashes, then the quote.
@@ -3206,16 +2987,10 @@ static int php_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXbBoO")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
         return p;
     }
-    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
-        p++;
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-    }
-    int e = exp_end(s, len, p);
-    if (e >= 0) p = e;
+    p = dec_tail(s, len, p, 1);
     return p;
 }
 
@@ -3301,11 +3076,8 @@ static void lex_php(SynRunList* o, const char* s, int len, SynState* st) {
         if (st->php_html) return;
     }
     if (st->block) {
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     } else if (st->heredoc) {
         i = php_heredoc_line(o, s, len, st);
         if (st->heredoc) return;
@@ -3343,10 +3115,9 @@ static void lex_php(SynRunList* o, const char* s, int len, SynState* st) {
             continue;
         }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
         if (ch == '<' && i + 2 < len && s[i + 1] == '<' && s[i + 2] == '<') {   // heredoc <<<EOT, nowdoc <<<'EOT'
@@ -3473,16 +3244,10 @@ static int pl_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXbBoO")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
         return p;
     }
-    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
-        p++;
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-    }
-    int e = exp_end(s, len, p);
-    if (e >= 0) p = e;
+    p = dec_tail(s, len, p, 1);
     return p;
 }
 
@@ -3659,7 +3424,7 @@ static void lex_pl(SynRunList* o, const char* s, int len, SynState* st) {
             }
             if (ch == '$' && p < len && is_dig((unsigned char)s[p])) {          // $0, $1, ...
                 int e = p;
-                while (e < len && is_dig((unsigned char)s[e])) e++;
+                e = digit_run(s, len, e, 0);
                 emit(o, SK_VAR, i, e);
                 i = e;
                 st->js_value = 1;
@@ -3775,22 +3540,17 @@ static const char* const PS_OPS[]   = { "and", "band", "bnot", "bor", "bxor", "a
                                         "lt", "match", "ne", "not", "notcontains", "notin", "notlike", "notmatch",
                                         "or", "replace", "shl", "shr", "split", "xor" };
 
-static int ps_in(const char* w, int n, const char* const* arr, int count) {
-    for (int k = 0; k < count; k++) if (ieq(w, n, arr[k])) return 1;
-    return 0;
-}
-
 // PS_NUMBER: hex, decimal with fraction and exponent, then a suffix: L, D, or KB, MB, GB, TB, PB
 static int ps_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
         p += 2;
-        while (p < len && is_hex((unsigned char)s[p])) p++;
+        p = digit_run(s, len, p, 1);
     } else {
-        while (p < len && is_dig((unsigned char)s[p])) p++;
+        p = digit_run(s, len, p, 0);
         if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
             p++;
-            while (p < len && is_dig((unsigned char)s[p])) p++;
+            p = digit_run(s, len, p, 0);
         }
         int e = exp_end(s, len, p);
         if (e >= 0) p = e;
@@ -3950,7 +3710,7 @@ static void lex_ps(SynRunList* o, const char* s, int len, SynState* st) {
         if (ch == '-' && i + 1 < len && is_ident0((unsigned char)s[i + 1]) && !(i > 0 && is_word((unsigned char)s[i - 1]))) {
             int e = i + 1;
             while (e < len && is_word((unsigned char)s[e])) e++;
-            if (ps_in(s + i + 1, e - i - 1, PS_OPS, (int)(sizeof(PS_OPS) / sizeof(PS_OPS[0])))) emit(o, SK_CONST, i, e);
+            if (IN_CI(s + i + 1, e - i - 1, PS_OPS)) emit(o, SK_CONST, i, e);
             else emit(o, SK_VAR, i, e);                              // -Path, -Recurse: a parameter
             i = e;
             cmd = 0;
@@ -3993,8 +3753,8 @@ static void lex_ps(SynRunList* o, const char* s, int len, SynState* st) {
             else if (prop) kind = call ? SK_FN : (all_caps(w, wn) ? SK_CONST : SK_ID);
             else if (has_dash) kind = SK_FN;                       // Get-ChildItem
             else if (in_type) kind = SK_TY;                        // [System.IO.File]
-            else if (ps_in(w, wn, PS_KW, (int)(sizeof(PS_KW) / sizeof(PS_KW[0])))) kind = SK_KW;
-            else if (ps_in(w, wn, PS_CONST, (int)(sizeof(PS_CONST) / sizeof(PS_CONST[0])))) kind = SK_CONST;
+            else if (IN_CI(w, wn, PS_KW)) kind = SK_KW;
+            else if (IN_CI(w, wn, PS_CONST)) kind = SK_CONST;
             else if (cmd) kind = SK_FN;                            // a bare command name
             else kind = SK_ID;
             if (!prop) {
@@ -4009,11 +3769,6 @@ static void lex_ps(SynRunList* o, const char* s, int len, SynState* st) {
         if (!is_space(ch)) cmd = 0;
         i++;
     }
-}
-
-static int ps_in_bat(const char* w, int n, const char* const* arr, size_t count) {
-    for (size_t k = 0; k < count; k++) if (ieq(w, n, arr[k])) return 1;
-    return 0;
 }
 
 // Batch (.bat, .cmd): commands are case-insensitive; a command starts at the beginning of a line and
@@ -4153,9 +3908,9 @@ static void lex_bat(SynRunList* o, const char* s, int len, SynState* st) {
         for (int k = 0; k < wn; k++) if (!is_dig((unsigned char)w[k])) { all_digits = 0; break; }
         int kind;
         if (all_digits) kind = SK_NUM;
-        else if (ps_in_bat(w, wn, BAT_KW, sizeof(BAT_KW) / sizeof(BAT_KW[0]))) kind = SK_KW;
-        else if (cmd && ps_in_bat(w, wn, BAT_CONST, sizeof(BAT_CONST) / sizeof(BAT_CONST[0]))) kind = SK_CONST;
-        else if (cmd && ps_in_bat(w, wn, BAT_LIB, sizeof(BAT_LIB) / sizeof(BAT_LIB[0]))) kind = SK_LIB;
+        else if (IN_CI(w, wn, BAT_KW)) kind = SK_KW;
+        else if (cmd && IN_CI(w, wn, BAT_CONST)) kind = SK_CONST;
+        else if (cmd && IN_CI(w, wn, BAT_LIB)) kind = SK_LIB;
         else if (cmd) kind = SK_FN;                                         // an external program
         else kind = SK_ID;
         emit(o, kind, i, e);
@@ -4180,15 +3935,10 @@ static const char* const DT_TYPES[] = { "bool", "double", "dynamic", "int", "num
 static int dt_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
-    if (s[p] == 'x' && p + 2 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2])) return p + 3;
+    if (s[p] == 'x' && all_hex(s, len, p, 2)) return p + 3;
     if (s[p] == 'u') {
-        if (p + 1 < len && s[p + 1] == '{') {
-            for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
-            return p + 1;
-        }
-        if (p + 4 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]) &&
-            is_hex((unsigned char)s[p + 3]) && is_hex((unsigned char)s[p + 4]))
-            return p + 5;
+        if (p + 1 < len && s[p + 1] == '{') return brace_end(s, len, p);
+        if (all_hex(s, len, p, 4)) return p + 5;
     }
     return p + 1;
 }
@@ -4255,13 +4005,13 @@ static int dt_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
         p += 2;
-        while (p < len && is_hex((unsigned char)s[p])) p++;
+        p = digit_run(s, len, p, 1);
         return p;
     }
-    while (p < len && is_dig((unsigned char)s[p])) p++;
+    p = digit_run(s, len, p, 0);
     if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
         p++;
-        while (p < len && is_dig((unsigned char)s[p])) p++;
+        p = digit_run(s, len, p, 0);
     }
     int e = exp_end(s, len, p);
     if (e >= 0) p = e;
@@ -4390,9 +4140,7 @@ static const char* const KT_CONST[] = { "abstract", "actual", "annotation", "as"
 static int kt_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
-    if (s[p] == 'u' && p + 4 < len && is_hex((unsigned char)s[p + 1]) && is_hex((unsigned char)s[p + 2]) &&
-        is_hex((unsigned char)s[p + 3]) && is_hex((unsigned char)s[p + 4]))
-        return p + 5;
+    if (s[p] == 'u' && all_hex(s, len, p, 4)) return p + 5;
     return p + 1;
 }
 
@@ -4458,15 +4206,9 @@ static int kt_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXbB")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
     } else {
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
-            p++;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-        }
-        int e = exp_end(s, len, p);
-        if (e >= 0) p = e;
+        p = dec_tail(s, len, p, 1);
     }
     while (p < len && in_set((unsigned char)s[p], "LlFfuU")) p++;
     return p;
@@ -4616,10 +4358,7 @@ static const char* const SW_CONST[] = { "as", "associatedtype", "actor", "any", 
 static int sw_escape_end(const char* s, int len, int i) {
     int p = i + 1;
     if (p >= len) return len;
-    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') {
-        for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
-        return p + 1;
-    }
+    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') return brace_end(s, len, p);
     return p + 1;
 }
 
@@ -4675,16 +4414,10 @@ static int sw_number_end(const char* s, int len, int i) {
     int p = i;
     if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
         p += 2;
-        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 1);
         return p;
     }
-    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-    if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
-        p++;
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
-    }
-    int e = exp_end(s, len, p);
-    if (e >= 0) p = e;
+    p = dec_tail(s, len, p, 1);
     return p;
 }
 
@@ -4769,7 +4502,7 @@ static void lex_swift(SynRunList* o, const char* s, int len, SynState* st) {
         }
         if (ch == '$' && i + 1 < len && is_dig((unsigned char)s[i + 1])) {   // $0, $1: closure arguments
             int e = i + 1;
-            while (e < len && is_dig((unsigned char)s[e])) e++;
+            e = digit_run(s, len, e, 0);
             emit(o, SK_VAR, i, e);
             i = e;
             continue;
@@ -4857,7 +4590,7 @@ static int mk_expand(SynRunList* o, const char* s, int len, int i) {
         int n = i + 2;
         while (n < e && (is_word((unsigned char)s[n]) || s[n] == '-')) n++;
         if (n > i + 2 && n < e && is_space((unsigned char)s[n]) &&
-            ps_in_bat(s + i + 2, n - i - 2, MK_FUNC, sizeof(MK_FUNC) / sizeof(MK_FUNC[0]))) {
+            IN_CI(s + i + 2, n - i - 2, MK_FUNC)) {
             emit(o, SK_VAR, i, i + 2);                  // $(
             emit(o, SK_FN, i + 2, n);                   // the function name
             emit(o, SK_VAR, n, e);                      // its arguments and )
@@ -5210,8 +4943,8 @@ static void lex_cmake(SynRunList* o, const char* s, int len, SynState* st) {
         while (j < len && is_space((unsigned char)s[j])) j++;
         if (first && j < len && s[j] == '(') {                         // command(args)
             int kind;
-            if (ps_in_bat(w, wn, CM_KW, sizeof(CM_KW) / sizeof(CM_KW[0]))) kind = SK_KW;
-            else if (ps_in_bat(w, wn, CM_LIB, sizeof(CM_LIB) / sizeof(CM_LIB[0]))) kind = SK_LIB;
+            if (IN_CI(w, wn, CM_KW)) kind = SK_KW;
+            else if (IN_CI(w, wn, CM_LIB)) kind = SK_LIB;
             else kind = SK_FN;
             emit(o, kind, i, e);
             var_next = ieq(w, wn, "set") || ieq(w, wn, "option") || ieq(w, wn, "unset");
@@ -5222,7 +4955,7 @@ static void lex_cmake(SynRunList* o, const char* s, int len, SynState* st) {
             int kind;
             if (var_next) kind = SK_VAR;
             else if (target_next) kind = SK_FN;
-            else if (ps_in_bat(w, wn, CM_CONST, sizeof(CM_CONST) / sizeof(CM_CONST[0]))) kind = SK_CONST;
+            else if (IN_CI(w, wn, CM_CONST)) kind = SK_CONST;
             else if (all_digits_or_dots(w, wn)) kind = SK_NUM;
             else if (all_caps(w, wn)) kind = SK_CONST;
             else kind = SK_ID;
@@ -5269,21 +5002,17 @@ static void json_string(SynRunList* o, const char* s, int i, int e, int kind) {
 static void lex_json(SynRunList* o, const char* s, int len, SynState* st) {
     int i = 0;
     if (st->block) {                                   // a /* */ comment from the line above
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     }
     while (i < len) {
         int ch = (unsigned char)s[i];
         if (is_space(ch) || ch == ':' || ch == ',') { i++; continue; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
         if (ch == '{' || ch == '}' || ch == '[' || ch == ']') { bracket(o, st, ch, 1, 1, i); i++; continue; }
@@ -5300,8 +5029,8 @@ static void lex_json(SynRunList* o, const char* s, int len, SynState* st) {
         if (ch == '-' || is_dig(ch)) {                 // -12.5e+3
             int e = i;
             if (s[e] == '-') e++;
-            while (e < len && is_dig((unsigned char)s[e])) e++;
-            if (e < len && s[e] == '.') { e++; while (e < len && is_dig((unsigned char)s[e])) e++; }
+            e = digit_run(s, len, e, 0);
+            if (e < len && s[e] == '.') { e++; e = digit_run(s, len, e, 0); }
             int x = exp_end(s, len, e);
             if (x >= 0) e = x;
             if (e == i + (s[i] == '-' ? 1 : 0)) { emit(o, SK_BAD, i, i + 1); i++; continue; }
@@ -5359,20 +5088,16 @@ static void css_string(SynRunList* o, const char* s, int i, int e) {
 static void lex_css(SynRunList* o, const char* s, int len, SynState* st) {
     int i = 0;
     if (st->block) {                                   // a /* */ comment from the line above
-        int end = find2(s, len, 0, '*', '/');
-        if (end < 0) { emit(o, SK_COM, 0, len); return; }
-        emit(o, SK_COM, 0, end + 2);
-        i = end + 2;
-        st->block = 0;
+        i = block_resume(o, s, len, st);
+        if (i < 0) return;
     }
     while (i < len) {
         int ch = (unsigned char)s[i];
         if (is_space(ch)) { i++; continue; }
         if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
-            int end = find2(s, len, i + 2, '*', '/');
-            if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
-            emit(o, SK_COM, i, end + 2);
-            i = end + 2;
+            int e = block_open(o, s, len, i, st);
+            if (e < 0) return;
+            i = e;
             continue;
         }
         if (ch == '"' || ch == '\'') {
@@ -5451,14 +5176,15 @@ static void lex_css(SynRunList* o, const char* s, int len, SynState* st) {
             i++;
             continue;
         }
-        if (is_dig(ch) || ((ch == '-' || ch == '+' || ch == '.') && i + 1 < len &&
-                           (is_dig((unsigned char)s[i + 1]) || (s[i + 1] == '.' && i + 2 < len && is_dig((unsigned char)s[i + 2]))))) {
+        if (is_dig(ch) || ((ch == '-' || ch == '+') && i + 1 < len &&
+                           (is_dig((unsigned char)s[i + 1]) || (s[i + 1] == '.' && i + 2 < len && is_dig((unsigned char)s[i + 2])))) ||
+            (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
             int e = i;                                  // -1.5em, 10%, .5s, 2e3px
             if (s[e] == '-' || s[e] == '+') e++;
-            while (e < len && is_dig((unsigned char)s[e])) e++;
+            e = digit_run(s, len, e, 0);
             if (e < len && s[e] == '.' && e + 1 < len && is_dig((unsigned char)s[e + 1])) {
                 e++;
-                while (e < len && is_dig((unsigned char)s[e])) e++;
+                e = digit_run(s, len, e, 0);
             }
             int x = exp_end(s, len, e);
             if (x >= 0) e = x;
@@ -5857,17 +5583,17 @@ static int toml_number_end(const char* s, int len, int i) {
         return p;
     }
     if (p >= len || !is_dig((unsigned char)s[p])) return -1;
-    while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    p = digits(s, len, p, 0);
     if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
         p++;
-        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        p = digits(s, len, p, 0);
     }
     if (p < len && (s[p] == 'e' || s[p] == 'E')) {
         int q = p + 1;
         if (q < len && (s[q] == '+' || s[q] == '-')) q++;
         if (q < len && is_dig((unsigned char)s[q])) {
             p = q;
-            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+            p = digits(s, len, p, 0);
         }
     }
     return p;
@@ -6352,7 +6078,7 @@ static void lex_markdown(SynRunList* o, const char* s, int len, SynState* st) {
         i = m + 1;
     } else {
         int d = m;
-        while (d < len && is_dig((unsigned char)s[d])) d++;
+        d = digit_run(s, len, d, 0);
         if (d > m && d + 1 < len && (s[d] == '.' || s[d] == ')') && s[d + 1] == ' ') {
             emit(o, SK_LIB, m, d + 1);
             i = d + 1;
