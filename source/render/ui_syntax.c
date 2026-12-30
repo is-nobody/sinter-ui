@@ -57,6 +57,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "pl") || ieq(name, len, "perl") || ieq(name, len, "pm")) return SYN_PERL;
     if (ieq(name, len, "ps1") || ieq(name, len, "psm1") || ieq(name, len, "powershell") || ieq(name, len, "pwsh")) return SYN_POWERSHELL;
     if (ieq(name, len, "bat") || ieq(name, len, "cmd")) return SYN_BATCH;
+    if (ieq(name, len, "fs") || ieq(name, len, "fsx") || ieq(name, len, "fsi") || ieq(name, len, "fsharp")) return SYN_FSHARP;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -3871,6 +3872,275 @@ static void lex_bat(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// F#
+static const char* const FS_KW[]    = { "do", "done", "downto", "elif", "else", "end", "finally", "for", "if", "in",
+                                        "match", "return", "return!", "to", "try", "while", "with", "when", "yield",
+                                        "yield!", "then", "begin" };
+static const char* const FS_CONST[] = { "abstract", "and", "as", "assert", "base", "class", "const", "default", "delegate",
+                                        "exception", "extern", "false", "function", "fun", "inherit", "inline", "interface",
+                                        "internal", "lazy", "let", "member", "module", "mutable", "namespace", "new", "not",
+                                        "null", "of", "open", "or", "override", "private", "public", "rec", "static",
+                                        "struct", "true", "type", "upcast", "downcast", "use", "val", "void", "land",
+                                        "lor", "lsl", "lsr", "lxor", "asr", "mod" };
+// modifiers that may sit between "let" or "member" and the name
+static const char* const FS_MODIFIERS[] = { "mutable", "rec", "inline", "private", "public", "internal", "static" };
+// common library functions, colored as library calls
+static const char* const FS_LIB[]   = { "async", "box", "bool", "byte", "char", "double", "eprintf", "eprintfn",
+                                        "failwith", "float", "fst", "ignore", "int", "int64", "invalidArg", "not", "printf",
+                                        "printfn", "ref", "seq", "snd", "sprintf", "string", "unbox" };
+
+// FS_NUMBER: 0x / 0o / 0b literals, decimal with '_', fraction, exponent, then a type suffix (y, l, n, f, m, lf, ...)
+static int fs_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "xXoObB")) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p + 1 < len && s[p] == '.' && is_dig((unsigned char)s[p + 1])) {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    while (p < len && isalpha((unsigned char)s[p])) p++;
+    return p;
+}
+
+// escape at the backslash s[i]: \n, \t, \" ..., \xHH, \uHHHH, \UHHHHHHHH, trigraph \DDD; returns end
+static int fs_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    int c = (unsigned char)s[p];
+    int nh = c == 'u' ? 4 : c == 'U' ? 8 : c == 'x' ? 2 : 0;
+    if (nh) {
+        for (int k = 1; k <= nh; k++)
+            if (p + k >= len || !is_hex((unsigned char)s[p + k])) return p + 1;
+        return p + 1 + nh;
+    }
+    if (is_dig(c)) {
+        int e = p;
+        for (int k = 0; k < 3 && e < len && is_dig((unsigned char)s[e]); k++) e++;
+        return e;
+    }
+    return p + 1;
+}
+
+// the body of a string from 'from'. mode '"' (escapes), 'T' (triple-quoted), 'V' (verbatim @"..."). interp:
+// {expr} is colored and {{ }} are literal braces. An open string stays in st->quote with st->fs_interp.
+static int fs_str_body(SynRunList* o, const char* s, int len, int seg, int from, int mode, int interp, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (mode == '"' && c == '\\' && k + 1 < len) {
+            int e = fs_escape_end(s, len, k);
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, e);
+            k = e;
+            seg = e;
+            continue;
+        }
+        if (mode == 'V' && c == '"' && k + 1 < len && s[k + 1] == '"') {   // "" inside @"..."
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, k + 2);
+            k += 2;
+            seg = k;
+            continue;
+        }
+        if (interp && c == '{') {
+            if (k + 1 < len && s[k + 1] == '{') { k += 2; continue; }
+            int e = py_interp_end(s, len, k);
+            if (e > 0) {
+                emit(o, SK_STR, seg, k);
+                emit(o, SK_INTERP, k, e);
+                k = e;
+                seg = e;
+                continue;
+            }
+        }
+        if (interp && c == '}' && k + 1 < len && s[k + 1] == '}') { k += 2; continue; }
+        if (mode == '"' && c == '"') {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        if (mode == 'V' && c == '"') {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        if (mode == 'T' && c == '"' && k + 2 < len && s[k + 1] == '"' && s[k + 2] == '"') {
+            emit(o, SK_STR, seg, k + 3);
+            st->quote = 0;
+            return k + 3;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    if (mode) {
+        st->quote = (uint8_t)mode;
+        st->fs_interp = (uint8_t)interp;
+    }
+    return len;
+}
+
+// (* ... *) comments nest: 'depth' counts the open ones
+static int fs_comment_body(SynRunList* o, const char* s, int len, int seg, int from, int depth, SynState* st) {
+    int k = from;
+    while (k < len) {
+        if (k + 1 < len && s[k] == '(' && s[k + 1] == '*') { depth++; k += 2; continue; }
+        if (k + 1 < len && s[k] == '*' && s[k + 1] == ')') {
+            depth--;
+            k += 2;
+            if (depth == 0) {
+                emit(o, SK_COM, seg, k);
+                st->block = 0;
+                st->fs_depth = 0;
+                return k;
+            }
+            continue;
+        }
+        k++;
+    }
+    emit(o, SK_COM, seg, len);
+    st->block = 1;
+    st->fs_depth = (uint8_t)depth;
+    return len;
+}
+
+static void lex_fs(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                       // 1: value or function name, 2: type name, 3: module, namespace or open
+    if (st->block) {
+        i = fs_comment_body(o, s, len, 0, 0, st->fs_depth, st);
+        if (st->block) return;
+    } else if (st->quote) {
+        int m = st->quote;
+        st->quote = 0;
+        i = fs_str_body(o, s, len, 0, 0, m, st->fs_interp, st);
+        if (st->quote) return;
+    }
+    if (len > 0 && s[0] == '#' && i == 0) {          // #if DEBUG, #else, #endif
+        emit(o, SK_PP, 0, len);
+        return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '(' && i + 1 < len && s[i + 1] == '*' && !(i + 2 < len && s[i + 2] == ')')) {
+            i = fs_comment_body(o, s, len, i, i + 2, 1, st);
+            if (st->block) return;
+            continue;
+        }
+        if (ch == '"' && i + 2 < len && s[i + 1] == '"' && s[i + 2] == '"') {          // """ triple-quoted
+            emit(o, SK_STR, i, i + 3);
+            i = fs_str_body(o, s, len, i, i + 3, 'T', 0, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '"') {
+            i = fs_str_body(o, s, len, i, i + 1, '"', 0, st);
+            if (st->quote) return;
+            continue;
+        }
+        if ((ch == '@' || ch == '$') && i + 1 < len &&
+            (s[i + 1] == '"' || ((s[i + 1] == '@' || s[i + 1] == '$') && i + 2 < len && s[i + 2] == '"'))) {
+            // @"verbatim", $"interpolated", $@"..." and @$"...": prefixes in either order
+            int p = i, verb = 0, interp = 0;
+            while (p < len && p < i + 2 && (s[p] == '@' || s[p] == '$')) {
+                if (s[p] == '@') verb = 1;
+                else interp = 1;
+                p++;
+            }
+            if (p < len && s[p] == '"') {
+                emit(o, SK_STR, i, p + 1);
+                i = fs_str_body(o, s, len, i, p + 1, verb ? 'V' : '"', interp, st);
+                if (st->quote) return;
+                continue;
+            }
+        }
+        if (ch == '\'') {
+            if (i + 1 < len && s[i + 1] == '\\') {                       // '\n', '\u0041'
+                int e = fs_escape_end(s, len, i + 1);
+                if (e < len && s[e] == '\'') { emit(o, SK_STR, i, e + 1); i = e + 1; continue; }
+            } else if (i + 2 < len && s[i + 2] == '\'') {                 // 'x'
+                emit(o, SK_STR, i, i + 3);
+                i += 3;
+                continue;
+            } else if (i + 1 < len && is_ident0((unsigned char)s[i + 1])) {   // 'T: a type variable
+                int e = i + 1;
+                while (e < len && is_word((unsigned char)s[e])) e++;
+                emit(o, SK_TY, i, e);
+                i = e;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (ch == '`' && i + 1 < len) {                                  // ``quoted name``
+            int k = i + 1;
+            while (k < len && s[k] != '`') k++;
+            if (k < len) { emit(o, SK_ID, i, k + 1); i = k + 1; continue; }
+        }
+        if (ch == '[' && i + 1 < len && s[i + 1] == '<') { emit(o, SK_PP, i, i + 2); i += 2; continue; }   // [<Attr>]
+        if (ch == '>' && i + 1 < len && s[i + 1] == ']') { emit(o, SK_PP, i, i + 2); i += 2; continue; }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = fs_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            int prop = i > 0 && s[i - 1] == '.';
+            int call = is_call(s, len, e);
+            int was = decl;
+            int kind;
+            // "let mutable f", "member private this.X": modifiers keep the declaration pending
+            int modifier = IN(w, wn, FS_MODIFIERS) && !prop;
+            if (modifier && was == 1) { emit(o, SK_CONST, i, e); i = e; continue; }
+            decl = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was == 1) {
+                int j = e;
+                while (j < len && is_space((unsigned char)s[j])) j++;
+                kind = (j < len && (is_ident0((unsigned char)s[j]) || s[j] == '(')) ? SK_FN : SK_ID;
+                if (j < len && s[j] == '.') decl = 1;                    // member this.Name: the name follows the dot
+            }
+            else if (was == 2) kind = SK_TY;
+            else if (was == 3) kind = SK_LIB;
+            else if (IN(w, wn, FS_KW)) kind = SK_KW;
+            else if (IN(w, wn, FS_CONST)) kind = SK_CONST;
+            else if (IN(w, wn, FS_LIB)) kind = SK_LIB;
+            else if (w[0] >= 'A' && w[0] <= 'Z') kind = all_caps(w, wn) && wn >= 3 ? SK_CONST : SK_TY;   // types, Some, None
+            else if (call) kind = SK_FN;
+            else kind = SK_ID;
+            if (!prop) {
+                if (wn == 3 && memcmp(w, "let", 3) == 0) decl = 1;
+                else if (wn == 6 && memcmp(w, "member", 6) == 0) decl = 1;
+                else if (wn == 3 && memcmp(w, "and", 3) == 0) decl = 1;
+                else if (wn == 4 && memcmp(w, "type", 4) == 0) decl = 2;
+                else if ((wn == 6 && memcmp(w, "module", 6) == 0) || (wn == 9 && memcmp(w, "namespace", 9) == 0) ||
+                         (wn == 4 && memcmp(w, "open", 4) == 0)) decl = 3;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -3888,6 +4158,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_PERL:   lex_pl(out, line, len, st);     break;
         case SYN_POWERSHELL: lex_ps(out, line, len, st); break;
         case SYN_BATCH:  lex_bat(out, line, len, st);    break;
+        case SYN_FSHARP: lex_fs(out, line, len, st);     break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
