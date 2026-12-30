@@ -56,6 +56,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "php")) return SYN_PHP;
     if (ieq(name, len, "pl") || ieq(name, len, "perl") || ieq(name, len, "pm")) return SYN_PERL;
     if (ieq(name, len, "ps1") || ieq(name, len, "psm1") || ieq(name, len, "powershell") || ieq(name, len, "pwsh")) return SYN_POWERSHELL;
+    if (ieq(name, len, "bat") || ieq(name, len, "cmd")) return SYN_BATCH;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -3715,6 +3716,161 @@ static void lex_ps(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+static int ps_in_bat(const char* w, int n, const char* const* arr, size_t count) {
+    for (size_t k = 0; k < count; k++) if (ieq(w, n, arr[k])) return 1;
+    return 0;
+}
+
+// Batch (.bat, .cmd): commands are case-insensitive; a command starts at the beginning of a line and
+// after @, &, |, (, and the other separators
+static const char* const BAT_KW[]    = { "do", "else", "equ", "errorlevel", "exist", "for", "geq", "goto", "gtr", "if",
+                                         "in", "leq", "lss", "neq", "not", "defined", "call", "exit" };
+static const char* const BAT_CONST[] = { "setlocal", "endlocal", "enabledelayedexpansion", "disabledelayedexpansion",
+                                         "nul" };
+static const char* const BAT_LIB[]   = { "assoc", "attrib", "cd", "chdir", "choice", "cls", "cmd", "copy", "date", "del",
+                                         "dir", "echo", "erase", "find", "findstr", "ftype", "label", "md", "mkdir",
+                                         "mklink", "more", "move", "net", "path", "pause", "popd", "powershell", "prompt",
+                                         "pushd", "rd", "reg", "ren", "rename", "rmdir", "robocopy", "sc", "set",
+                                         "shift", "sort", "start", "tasklist", "taskkill", "time", "title", "tree", "type",
+                                         "ver", "vol", "where", "xcopy" };
+
+static int bat_word_char(int c) {
+    return c && !is_space(c) && !strchr("&|<>()\"%!,;=^", c);
+}
+
+static void lex_bat(SynRunList* o, const char* s, int len, SynState* st) {
+    (void)st;                                        // Batch has no multi-line state
+    int i = 0;
+    int cmd = 1;                                     // a command name may start here
+    int after_in = 0;                                // the previous word was "in": "(" opens a file list
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch)) { i++; continue; }
+        if (ch == '@' && cmd) { emit(o, SK_PP, i, i + 1); i++; continue; }      // @echo off
+        if (ch == ':' && cmd && i + 1 < len && s[i + 1] == ':') { emit(o, SK_COM, i, len); return; }   // :: comment
+        if (ch == ':' && (cmd || (i > 0 && is_space((unsigned char)s[i - 1]))) && i + 1 < len &&
+            !is_space((unsigned char)s[i + 1])) {                          // :label, goto :eof
+            int e = i + 1;
+            while (e < len && bat_word_char((unsigned char)s[e])) e++;
+            emit(o, SK_FN, i, e);
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (ch == '%') {
+            if (i + 2 < len && s[i + 1] == '%' && isalpha((unsigned char)s[i + 2])) {   // %%i loop variable
+                emit(o, SK_VAR, i, i + 3);
+                i += 3;
+                cmd = 0;
+                continue;
+            }
+            if (i + 1 < len && (s[i + 1] == '*' || is_dig((unsigned char)s[i + 1]))) {  // %1, %*
+                emit(o, SK_VAR, i, i + 2);
+                i += 2;
+                cmd = 0;
+                continue;
+            }
+            if (i + 1 < len && s[i + 1] == '~') {                           // %~dp0, %~nx1
+                int e = i + 2;
+                while (e < len && isalpha((unsigned char)s[e])) e++;
+                if (e < len && is_dig((unsigned char)s[e])) e++;
+                emit(o, SK_VAR, i, e);
+                i = e;
+                cmd = 0;
+                continue;
+            }
+            int e = i + 1;                                                  // %NAME%
+            while (e < len && s[e] != '%' && bat_word_char((unsigned char)s[e])) e++;
+            if (e > i + 1 && e < len && s[e] == '%') {
+                emit(o, SK_VAR, i, e + 1);
+                i = e + 1;
+                cmd = 0;
+                continue;
+            }
+            emit(o, SK_PP, i, i + 1);                                       // a lone %
+            i++;
+            cmd = 0;
+            continue;
+        }
+        if (ch == '!') {                                                    // !NAME! delayed expansion
+            int e = i + 1;
+            while (e < len && s[e] != '!' && bat_word_char((unsigned char)s[e])) e++;
+            if (e > i + 1 && e < len && s[e] == '!') {
+                emit(o, SK_VAR, i, e + 1);
+                i = e + 1;
+                cmd = 0;
+                continue;
+            }
+            i++;
+            continue;
+        }
+        if (ch == '"') {                                                    // "text": no escapes
+            int e = i + 1;
+            while (e < len && s[e] != '"') e++;
+            e = e < len ? e + 1 : len;
+            emit(o, SK_STR, i, e);
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (ch == '&' || ch == '|') {                                       // separators: & && | ||
+            int e = i + 1;
+            if (e < len && s[e] == ch) e++;
+            emit(o, SK_PP, i, e);
+            i = e;
+            cmd = 1;
+            continue;
+        }
+        if (ch == '>' || ch == '<') {                                       // redirection: > >> < >&
+            int e = i + 1;
+            if (e < len && (s[e] == ch || s[e] == '&')) e++;
+            emit(o, SK_PP, i, e);
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (ch == '(' || ch == ')') {                                       // blocks and groups
+            emit(o, SK_B0, i, i + 1);
+            cmd = ch == '(' && !after_in;
+            after_in = 0;
+            i++;
+            continue;
+        }
+        if (ch == '/' && i + 1 < len && (isalpha((unsigned char)s[i + 1]) || s[i + 1] == '?')) {   // /a, /s, /?
+            int e = i + 2;
+            while (e < len && bat_word_char((unsigned char)s[e])) e++;
+            emit(o, SK_VAR, i, e);
+            i = e;
+            cmd = 0;
+            continue;
+        }
+        if (ch == ',' || ch == ';' || ch == '=' || ch == '^') { i++; continue; }
+        if (!bat_word_char(ch)) { i++; continue; }
+        int e = i;
+        while (e < len && bat_word_char((unsigned char)s[e])) e++;
+        const char* w = s + i;
+        int wn = e - i;
+        if (wn == 3 && ieq(w, wn, "rem") && cmd && (e == len || is_space((unsigned char)s[e]))) {
+            emit(o, SK_COM, i, len);                                        // REM comment
+            return;
+        }
+        int all_digits = 1;
+        for (int k = 0; k < wn; k++) if (!is_dig((unsigned char)w[k])) { all_digits = 0; break; }
+        int kind;
+        if (all_digits) kind = SK_NUM;
+        else if (ps_in_bat(w, wn, BAT_KW, sizeof(BAT_KW) / sizeof(BAT_KW[0]))) kind = SK_KW;
+        else if (cmd && ps_in_bat(w, wn, BAT_CONST, sizeof(BAT_CONST) / sizeof(BAT_CONST[0]))) kind = SK_CONST;
+        else if (cmd && ps_in_bat(w, wn, BAT_LIB, sizeof(BAT_LIB) / sizeof(BAT_LIB[0]))) kind = SK_LIB;
+        else if (cmd) kind = SK_FN;                                         // an external program
+        else kind = SK_ID;
+        emit(o, kind, i, e);
+        after_in = ieq(w, wn, "in");
+        if (cmd) cmd = 0;
+        if (kind == SK_KW && (ieq(w, wn, "else") || ieq(w, wn, "do"))) cmd = 1;   // else echo x, do echo %%i
+        i = e;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -3731,6 +3887,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_PHP:    lex_php(out, line, len, st);    break;
         case SYN_PERL:   lex_pl(out, line, len, st);     break;
         case SYN_POWERSHELL: lex_ps(out, line, len, st); break;
+        case SYN_BATCH:  lex_bat(out, line, len, st);    break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
