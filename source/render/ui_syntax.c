@@ -52,6 +52,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "js") || ieq(name, len, "javascript") || ieq(name, len, "mjs") ||
         ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
+    if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -1277,6 +1278,176 @@ static void lex_py(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Lua 5.1
+static const char* const LUA_KW[]    = { "break", "do", "else", "elseif", "end", "for", "if", "repeat", "return",
+                                         "then", "until", "while" };
+static const char* const LUA_DECL[]  = { "and", "or", "not", "in", "function", "local", "nil", "true", "false" };
+// 5.1 standard library tables (goto is not a 5.1 keyword, so it stays a plain name)
+static const char* const LUA_LIB[]   = { "string", "table", "math", "io", "os", "coroutine", "debug", "package" };
+
+// LUA_NUMBER: hex 0x..., or decimal with optional fraction and exponent (no suffixes in 5.1)
+static int lua_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
+        p += 2;
+        while (p < len && is_hex((unsigned char)s[p])) p++;
+        return p;
+    }
+    while (p < len && is_dig((unsigned char)s[p])) p++;
+    if (p < len && s[p] == '.') {
+        p++;
+        while (p < len && is_dig((unsigned char)s[p])) p++;
+    }
+    int e = exp_end(s, len, p);
+    if (e >= 0) p = e;
+    return p;
+}
+
+// long bracket at s[p] == '[': returns its level (number of '='), or -1 when it is not one
+static int lua_long_level(const char* s, int len, int p) {
+    int q = p + 1, n = 0;
+    while (q < len && s[q] == '=') { q++; n++; }
+    return (q < len && s[q] == '[') ? n : -1;
+}
+
+// closing ]=]-style bracket of the given level, searched from 'from': returns the index after it, or -1
+static int lua_long_close(const char* s, int len, int from, int level) {
+    for (int k = from; k < len; k++) {
+        if (s[k] != ']') continue;
+        int q = k + 1, n = 0;
+        while (q < len && s[q] == '=' && n < level) { q++; n++; }
+        if (n == level && q < len && s[q] == ']') return q + 1;
+    }
+    return -1;
+}
+
+// short string: escapes \n, \\, \65 (up to 3 decimal digits), ...; an unclosed one is flagged on its line
+static int lex_lua_string(SynRunList* o, const char* s, int len, int start, int quote) {
+    if (unterminated(s, len, start, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int seg = start;
+    int i = start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = i + 2;
+            if (is_dig((unsigned char)s[i + 1])) {
+                e = i + 1;
+                for (int k = 0; k < 3 && e < len && is_dig((unsigned char)s[e]); k++) e++;
+            }
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, i + 1);
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+static void lex_lua(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                       // 1: the next name is a function name
+    if (st->lua_long) {                 // a long comment or string from the line above
+        int end = lua_long_close(s, len, 0, st->lua_level);
+        int kind = st->lua_long == 1 ? SK_COM : SK_STR;
+        if (end < 0) { emit(o, kind, 0, len); return; }
+        emit(o, kind, 0, end);
+        st->lua_long = 0;
+        i = end;
+    } else if (len >= 2 && s[0] == '#' && s[1] == '!') {
+        emit(o, SK_COM, 0, len);        // shebang line, skipped by the 5.1 interpreter
+        return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '-' && i + 1 < len && s[i + 1] == '-') {
+            if (i + 2 < len && s[i + 2] == '[') {
+                int lvl = lua_long_level(s, len, i + 2);
+                if (lvl >= 0) {
+                    int end = lua_long_close(s, len, i + 4 + lvl, lvl);
+                    if (end < 0) {
+                        emit(o, SK_COM, i, len);
+                        st->lua_long = 1;
+                        st->lua_level = (uint8_t)lvl;
+                        return;
+                    }
+                    emit(o, SK_COM, i, end);
+                    i = end;
+                    continue;
+                }
+            }
+            emit(o, SK_COM, i, len);
+            return;
+        }
+        if (ch == '"' || ch == '\'') {
+            i = lex_lua_string(o, s, len, i, ch);
+            continue;
+        }
+        if (ch == '[') {
+            int lvl = lua_long_level(s, len, i);
+            if (lvl >= 0) {
+                int end = lua_long_close(s, len, i + 2 + lvl, lvl);
+                if (end < 0) {
+                    emit(o, SK_STR, i, len);
+                    st->lua_long = 2;
+                    st->lua_level = (uint8_t)lvl;
+                    return;
+                }
+                emit(o, SK_STR, i, end);
+                i = end;
+                continue;
+            }
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;                   // "function (" is anonymous: no name follows
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = lua_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            // after '.' or ':' a name is a field or method; ".." is concatenation, not a field
+            int prop = (i > 0 && (s[i - 1] == '.' || s[i - 1] == ':')) && !(i >= 2 && s[i - 2] == '.');
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was) kind = SK_FN;
+            else if (IN(w, wn, LUA_KW)) kind = SK_KW;
+            else if (IN(w, wn, LUA_DECL)) kind = SK_CONST;
+            else if (IN(w, wn, LUA_LIB)) kind = SK_LIB;
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else if (call) kind = SK_FN;
+            else kind = SK_ID;
+            if (!prop && wn == 8 && memcmp(w, "function", 8) == 0) decl = 1;
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -1288,6 +1459,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_BASH:   lex_bash(out, line, len, st);   break;
         case SYN_JS:     lex_js(out, line, len, st);     break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
+        case SYN_LUA:    lex_lua(out, line, len, st);    break;
         default:         break;
     }
     // trailing plain text up to the end of the line
