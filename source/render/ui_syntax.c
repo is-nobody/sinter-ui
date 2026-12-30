@@ -55,6 +55,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
     if (ieq(name, len, "cs") || ieq(name, len, "csharp") || ieq(name, len, "c#")) return SYN_CSHARP;
+    if (ieq(name, len, "go") || ieq(name, len, "golang")) return SYN_GO;
     if (ieq(name, len, "cpp") || ieq(name, len, "c++") || ieq(name, len, "cc") ||
         ieq(name, len, "cxx") || ieq(name, len, "hpp") || ieq(name, len, "hh") ||
         ieq(name, len, "hxx")) return SYN_CPP;
@@ -1897,6 +1898,195 @@ static void lex_cs(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// Go
+static const char* const GO_KW[]    = { "break", "case", "continue", "default", "defer", "else", "fallthrough", "for",
+                                        "go", "goto", "if", "range", "return", "select", "switch" };
+static const char* const GO_DECL[]  = { "chan", "const", "func", "import", "interface", "map", "package", "struct",
+                                        "type", "var", "true", "false", "iota", "nil" };
+static const char* const GO_TYPES[] = { "any", "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
+                                        "int", "int8", "int16", "int32", "int64", "rune", "string", "uint", "uint8",
+                                        "uint16", "uint32", "uint64", "uintptr" };
+// standard packages: "fmt.Println" colors fmt as a library
+static const char* const GO_LIB[]   = { "bufio", "bytes", "context", "errors", "filepath", "fmt", "http", "io", "json",
+                                        "log", "math", "net", "os", "path", "reflect", "regexp", "sort", "strconv",
+                                        "strings", "sync", "testing", "time", "unicode" };
+
+// GO_NUMBER: 0x hex (with hex floats 0x1p-2), 0b, 0o, decimal with fraction and exponent, '_' separators, i suffix
+static int go_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p < len && s[p] == '.') {
+            p++;
+            while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        if (p < len && (s[p] == 'p' || s[p] == 'P')) {
+            p++;
+            if (p < len && (s[p] == '+' || s[p] == '-')) p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+    } else if (s[p] == '0' && p + 1 < len && in_set((unsigned char)s[p + 1], "bBoO")) {
+        p += 2;
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        if (p < len && s[p] == '.') {
+            p++;
+            while (p < len && (is_dig((unsigned char)s[p]) || s[p] == '_')) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    if (p < len && s[p] == 'i') p++;
+    return p;
+}
+
+// GO_ESCAPE at a backslash: \n, \x41, \u00e9, \U0001F600, octal \101; returns end
+static int go_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    int c = (unsigned char)s[p];
+    int hex = c == 'x' ? 2 : c == 'u' ? 4 : c == 'U' ? 8 : 0;
+    if (hex) {
+        for (int k = 1; k <= hex; k++)
+            if (p + k >= len || !is_hex((unsigned char)s[p + k])) return p + 1;
+        return p + 1 + hex;
+    }
+    if (is_oct(c)) {
+        int e = p;
+        for (int k = 0; k < 3 && e < len && is_oct((unsigned char)s[e]); k++) e++;
+        return e;
+    }
+    return p + 1;
+}
+
+// interpreted "..." string or rune 'x' literal on one line; an unclosed one is flagged
+static int lex_go_quoted(SynRunList* o, const char* s, int len, int start, int quote) {
+    if (unterminated(s, len, start, quote)) {
+        emit(o, SK_BAD, start, len);
+        return len;
+    }
+    int seg = start;
+    int i = start + 1;
+    while (i < len) {
+        int c = (unsigned char)s[i];
+        if (c == '\\' && i + 1 < len) {
+            int e = go_escape_end(s, len, i);
+            emit(o, SK_STR, seg, i);
+            emit(o, SK_ESC, i, e);
+            i = e;
+            seg = e;
+            continue;
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, i + 1);
+            return i + 1;
+        }
+        i++;
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+// raw `...` string: no escapes, may span lines. Searched from 'from'; the span starts at 'seg'.
+// An open one is kept in st->quote ('`') for the next line.
+static int go_raw_body(SynRunList* o, const char* s, int len, int seg, int from, SynState* st) {
+    for (int k = from; k < len; k++) {
+        if (s[k] == '`') {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = '`';
+    return len;
+}
+
+static void lex_go(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    int decl = 0;                      // 1: the next name is a function, 2: a type
+    if (st->block) {
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    } else if (st->quote == '`') {     // a raw string from the line above
+        i = go_raw_body(o, s, len, 0, 0, st);
+        if (st->quote) return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) {
+                emit(o, SK_COM, i, len);
+                st->block = 1;
+                return;
+            }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '`') {
+            i = go_raw_body(o, s, len, i, i + 1, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') {
+            i = lex_go_quoted(o, s, len, i, ch);
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            decl = 0;                  // "func (" is a receiver, the name follows its ')'
+            i++;
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = go_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (is_ident0(ch)) {
+            int e = i;
+            while (e < len && is_word((unsigned char)s[e])) e++;
+            const char* w = s + i;
+            int wn = e - i;
+            // a name after '.' is a field, method or package member; "..." (variadic) is not a field
+            int prop = i > 0 && s[i - 1] == '.' && !(i >= 3 && s[i - 2] == '.' && s[i - 3] == '.');
+            int was = decl;
+            int call = is_call(s, len, e);
+            int kind;
+            decl = 0;
+            if (prop) kind = call ? SK_FN : SK_ID;
+            else if (was == 1) kind = SK_FN;
+            else if (was == 2) kind = SK_TY;
+            else if (IN(w, wn, GO_KW)) kind = SK_KW;
+            else if (IN(w, wn, GO_DECL)) kind = SK_CONST;
+            else if (IN(w, wn, GO_TYPES)) kind = SK_TY;
+            else if (IN(w, wn, GO_LIB)) kind = SK_LIB;
+            else if (call) kind = SK_FN;
+            else if (wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // Thing{...}, exported types
+            else if (all_caps(w, wn)) kind = SK_CONST;
+            else kind = SK_ID;
+            if (!prop) {
+                if (wn == 4 && memcmp(w, "func", 4) == 0) decl = 1;
+                else if (wn == 4 && memcmp(w, "type", 4) == 0) decl = 2;
+            }
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -1911,6 +2101,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
         case SYN_CSHARP: lex_cs(out, line, len, st);     break;
+        case SYN_GO:     lex_go(out, line, len, st);     break;
         default:         break;
     }
     // trailing plain text up to the end of the line
