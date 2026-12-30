@@ -341,7 +341,7 @@ The arguments are listed in the order `build` passes them. `opts` is always opti
 | `ui.statusbar`                                               | table with `left` and `right` item arrays                     |
 | `ui.vbox`, `ui.hbox`, `ui.panel`, `ui.vscroll`, `ui.hscroll` | array of children, opts                                       |
 
-`ui.text_area` also accepts `rows` (2 to 20), `gutter` (line numbers) and `bare` (no border). `language` (`"sinter"`, `"c"`, `"cpp"`, `"bash"`, `"js"`, `"py"`, `"lua"`, `"java"`, `"cs"`, `"go"`, `"rs"`, `"rb"`, `"cuda"`, `"ts"`, `"r"`, `"php"`, `"perl"`, `"powershell"`, `"bat"`, `"fs"`, `"dart"`, `"kotlin"`, `"swift"`, `"objc"`, `"objcpp"`, `"make"`, `"cmake"`, `"hlsl"`, `"glsl"`, `"json"`, `"css"`, `"html"`, `"xml"`, `"yaml"`, `"toml"`, `"dockerfile"`) turns on syntax highlighting.
+`ui.text_area` also accepts `rows` (2 to 20), `gutter` (line numbers) and `bare` (no border). `language` (`"sinter"`, `"c"`, `"cpp"`, `"bash"`, `"js"`, `"py"`, `"lua"`, `"java"`, `"cs"`, `"go"`, `"rs"`, `"rb"`, `"cuda"`, `"ts"`, `"r"`, `"php"`, `"perl"`, `"powershell"`, `"bat"`, `"fs"`, `"dart"`, `"kotlin"`, `"swift"`, `"objc"`, `"objcpp"`, `"make"`, `"cmake"`, `"hlsl"`, `"glsl"`, `"json"`, `"css"`, `"html"`, `"xml"`, `"yaml"`, `"toml"`, `"dockerfile"`, `"markdown"`) turns on syntax highlighting.
 
 ### Form controls
 ```c

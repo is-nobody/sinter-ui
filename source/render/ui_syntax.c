@@ -75,6 +75,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "yaml") || ieq(name, len, "yml")) return SYN_YAML;
     if (ieq(name, len, "toml")) return SYN_TOML;
     if (ieq(name, len, "dockerfile") || ieq(name, len, "docker") || ieq(name, len, "containerfile")) return SYN_DOCKERFILE;
+    if (ieq(name, len, "markdown") || ieq(name, len, "md")) return SYN_MARKDOWN;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -6318,6 +6319,222 @@ static void lex_dockerfile(SynRunList* o, const char* s, int len, SynState* st) 
     df_args(o, s, len, st, e);
 }
 
+// Markdown
+// a line of a fenced code block: the fence's language colors it (each line is lexed on its own)
+static void md_code_line(SynRunList* o, const char* s, int len, int lang) {
+    SynState fresh;
+    syn_state_reset(&fresh);
+    SynRunList sub = {0};
+    syn_lex_line(lang, s, len, &fresh, &sub);
+    for (int k = 0; k < sub.n; k++) emit(o, sub.v[k].kind, sub.v[k].start, sub.v[k].start + sub.v[k].len);
+    syn_runs_free(&sub);
+}
+
+// may a run of * _ ~ (length n) open or close emphasis: it must touch a non-space character
+static int md_flank(const char* s, int len, int i, int n, char c) {
+    int prev_sp = i == 0 || is_space((unsigned char)s[i - 1]);
+    int next_sp = i + n >= len || is_space((unsigned char)s[i + n]);
+    if (c == '_' && i > 0 && i + n < len && is_word((unsigned char)s[i - 1]) && is_word((unsigned char)s[i + n])) return 0;
+    return !(prev_sp && next_sp);
+}
+
+// inline text from i: escapes, code spans, links, emphasis markers, HTML tags and comments, entities, bare URLs
+static void md_inline(SynRunList* o, const char* s, int len, SynState* st, int i) {
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '\\' && i + 1 < len && ispunct((unsigned char)s[i + 1])) { emit(o, SK_ESC, i, i + 2); i += 2; continue; }
+        if (ch == '`') {
+            int n = 0;
+            while (i + n < len && s[i + n] == '`') n++;
+            int k = i + n, close = -1;
+            while (k < len) {
+                if (s[k] == '`') {
+                    int m = 0;
+                    while (k + m < len && s[k + m] == '`') m++;
+                    if (m == n) { close = k; break; }
+                    k += m;
+                } else {
+                    k++;
+                }
+            }
+            if (close >= 0) { emit(o, SK_STR, i, close + n); i = close + n; }
+            else i += n;                                // an unmatched run stays plain
+            continue;
+        }
+        if (ch == '<') {
+            if (i + 4 <= len && memcmp(s + i, "<!--", 4) == 0) {
+                int end = -1;
+                for (int k = i + 4; k + 2 < len; k++) if (s[k] == '-' && s[k + 1] == '-' && s[k + 2] == '>') { end = k; break; }
+                if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
+                emit(o, SK_COM, i, end + 3);
+                i = end + 3;
+                continue;
+            }
+            if (i + 1 < len && (isalpha((unsigned char)s[i + 1]) || s[i + 1] == '/')) {
+                int gt = -1;
+                for (int k = i + 1; k < len; k++) if (s[k] == '>') { gt = k; break; }
+                if (gt >= 0) { emit(o, SK_KW, i, gt + 1); i = gt + 1; continue; }
+            }
+        }
+        if (ch == '&') {
+            int e = html_entity_end(s, len, i);
+            if (e > 0) { emit(o, SK_ESC, i, e); i = e; continue; }
+        }
+        if (ch == '[') {                                // [text](url)
+            int close = -1;
+            for (int k = i + 1; k < len && s[k] != '['; k++) if (s[k] == ']') { close = k; break; }
+            if (close >= 0 && close + 1 < len && s[close + 1] == '(') {
+                int e = -1;
+                for (int k = close + 2; k < len; k++) if (s[k] == ')') { e = k; break; }
+                if (e >= 0) {
+                    emit(o, SK_KW, i, i + 1);
+                    emit(o, SK_FN, i + 1, close);
+                    emit(o, SK_KW, close, close + 1);
+                    emit(o, SK_KW, close + 1, close + 2);
+                    emit(o, SK_VAR, close + 2, e);
+                    emit(o, SK_KW, e, e + 1);
+                    i = e + 1;
+                    continue;
+                }
+            }
+            i++;
+            continue;
+        }
+        if (ch == '!' && i + 1 < len && s[i + 1] == '[') { emit(o, SK_KW, i, i + 1); i++; continue; }
+        if (ch == 'h' && (i == 0 || !isalnum((unsigned char)s[i - 1])) &&
+            (memcmp(s + i, "http://", 7) == 0 || (i + 8 <= len && memcmp(s + i, "https://", 8) == 0))) {
+            int e = i;
+            while (e < len && !is_space((unsigned char)s[e])) e++;
+            emit(o, SK_VAR, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '*' || ch == '_' || ch == '~') {      // emphasis, strong, strikethrough markers
+            int n = 0;
+            while (i + n < len && s[i + n] == ch) n++;
+            int ok = ch == '~' ? n == 2 : n <= 3;
+            if (ok && md_flank(s, len, i, n, (char)ch)) emit(o, SK_KW, i, i + n);
+            i += n;
+            continue;
+        }
+        if (ch == '|') { emit(o, SK_LIB, i, i + 1); i++; continue; }   // table cells
+        i++;
+    }
+}
+
+static void lex_markdown(SynRunList* o, const char* s, int len, SynState* st) {
+    if (st->md_fence) {                                 // inside a fenced code block
+        int ind = 0;
+        while (ind < len && s[ind] == ' ') ind++;
+        int n = 0;
+        while (ind + n < len && s[ind + n] == st->md_fence) n++;
+        int rest = ind + n;
+        while (rest < len && is_space((unsigned char)s[rest])) rest++;
+        if (n > 0 && n >= st->md_fence_len && rest == len) {       // the closing fence
+            emit(o, SK_KW, ind, ind + n);
+            st->md_fence = 0;
+            st->md_fence_len = 0;
+            st->md_lang = 0;
+            return;
+        }
+        if (st->md_lang) md_code_line(o, s, len, st->md_lang);
+        return;
+    }
+    if (st->block == 1) {                               // inside <!-- ... --> from an earlier line
+        int end = -1;
+        for (int k = 0; k + 2 < len; k++) if (s[k] == '-' && s[k + 1] == '-' && s[k + 2] == '>') { end = k; break; }
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 3);
+        st->block = 0;
+        md_inline(o, s, len, st, end + 3);
+        return;
+    }
+    int ind = 0;
+    while (ind < len && s[ind] == ' ') ind++;
+    if (ind < len && (s[ind] == '`' || s[ind] == '~')) {          // fenced code: ``` or ~~~ lang
+        char fc = s[ind];
+        int n = 0;
+        while (ind + n < len && s[ind + n] == fc) n++;
+        if (n >= 3) {
+            int info = ind + n;
+            while (info < len && is_space((unsigned char)s[info])) info++;
+            int we = info;
+            while (we < len && !is_space((unsigned char)s[we])) we++;
+            emit(o, SK_KW, ind, ind + n);
+            int lang = SYN_NONE;
+            if (we > info) {
+                emit(o, SK_TY, info, we);
+                lang = syn_lang_from_name(s + info, we - info);
+                if (lang == SYN_MARKDOWN) lang = SYN_NONE;   // no recursion into nested markdown
+            }
+            st->md_fence = (uint8_t)fc;
+            st->md_fence_len = (uint8_t)(n > 255 ? 255 : n);
+            st->md_lang = (uint8_t)lang;
+            return;
+        }
+    }
+    if (ind < len && s[ind] == '#') {                             // # heading
+        int n = 0;
+        while (ind + n < len && s[ind + n] == '#') n++;
+        if (n <= 6 && (ind + n == len || is_space((unsigned char)s[ind + n]))) {
+            emit(o, SK_KW, ind, ind + n);
+            int t = ind + n;
+            while (t < len && is_space((unsigned char)s[t])) t++;
+            int te = len;
+            while (te > t && is_space((unsigned char)s[te - 1])) te--;
+            int c = te;                                  // a closing run of # needs a space before it
+            while (c > t && s[c - 1] == '#') c--;
+            if (c < te && (c == t || is_space((unsigned char)s[c - 1]))) {
+                te = c;
+                while (te > t && is_space((unsigned char)s[te - 1])) te--;
+            }
+            if (te > t) emit(o, SK_TY, t, te);
+            return;
+        }
+    }
+    {                                                            // thematic break: --- *** ___
+        int cnt = 0, ok = 1;
+        char hc = 0;
+        for (int k = ind; k < len; k++) {
+            char c = s[k];
+            if (is_space((unsigned char)c)) continue;
+            if (c == '-' || c == '*' || c == '_') {
+                if (hc == 0) hc = c;
+                else if (c != hc) ok = 0;
+                cnt++;
+            } else {
+                ok = 0;
+            }
+        }
+        if (ok && cnt >= 3) { emit(o, SK_KW, ind, len); return; }
+    }
+    int i = ind;
+    while (i < len && s[i] == '>') {                             // > quote
+        emit(o, SK_LIB, i, i + 1);
+        i++;
+        while (i < len && s[i] == ' ') i++;
+    }
+    int m = i;                                                    // - item, * item, 1. item
+    if (m + 1 < len && (s[m] == '-' || s[m] == '*' || s[m] == '+') && s[m + 1] == ' ') {
+        emit(o, SK_LIB, m, m + 1);
+        i = m + 1;
+    } else {
+        int d = m;
+        while (d < len && is_dig((unsigned char)s[d])) d++;
+        if (d > m && d + 1 < len && (s[d] == '.' || s[d] == ')') && s[d + 1] == ' ') {
+            emit(o, SK_LIB, m, d + 1);
+            i = d + 1;
+        }
+    }
+    while (i < len && s[i] == ' ') i++;
+    if (i + 3 <= len && s[i] == '[' && (s[i + 1] == ' ' || s[i + 1] == 'x' || s[i + 1] == 'X') && s[i + 2] == ']' &&
+        (i + 3 == len || is_space((unsigned char)s[i + 3]))) {      // - [x] task
+        emit(o, SK_CONST, i, i + 3);
+        i += 3;
+    }
+    md_inline(o, s, len, st, i);
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -6352,6 +6569,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_YAML:   lex_yaml(out, line, len, st);   break;
         case SYN_TOML:   lex_toml(out, line, len, st);   break;
         case SYN_DOCKERFILE: lex_dockerfile(out, line, len, st); break;
+        case SYN_MARKDOWN: lex_markdown(out, line, len, st); break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;

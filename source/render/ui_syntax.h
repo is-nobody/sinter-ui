@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // languages a text area can highlight; SYN_NONE draws plain text
-enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP, SYN_DART, SYN_KOTLIN, SYN_SWIFT, SYN_OBJC, SYN_OBJCPP, SYN_MAKE, SYN_CMAKE, SYN_HLSL, SYN_GLSL, SYN_JSON, SYN_CSS, SYN_HTML, SYN_XML, SYN_YAML, SYN_TOML, SYN_DOCKERFILE };
+enum { SYN_NONE = 0, SYN_SINTER, SYN_C, SYN_CPP, SYN_BASH, SYN_JS, SYN_PY, SYN_LUA, SYN_JAVA, SYN_CSHARP, SYN_GO, SYN_RUST, SYN_RUBY, SYN_CUDA, SYN_TS, SYN_R, SYN_PHP, SYN_PERL, SYN_POWERSHELL, SYN_BATCH, SYN_FSHARP, SYN_DART, SYN_KOTLIN, SYN_SWIFT, SYN_OBJC, SYN_OBJCPP, SYN_MAKE, SYN_CMAKE, SYN_HLSL, SYN_GLSL, SYN_JSON, SYN_CSS, SYN_HTML, SYN_XML, SYN_YAML, SYN_TOML, SYN_DOCKERFILE, SYN_MARKDOWN };
 
 // token kinds; SK_B0..SK_B2 must stay consecutive (bracket depth colors)
 enum {
@@ -60,6 +60,9 @@ typedef struct {
     uint8_t css_at;                 // CSS: the current statement starts with '@'
     uint8_t html_tag;               // HTML: inside an open <tag ...> that continues on the next line
     uint8_t yaml_indent;            // YAML: indent of the key or dash that opened the open block scalar
+    uint8_t md_fence;               // Markdown: fence character (` or ~) of the open fenced code block, 0 when none
+    uint8_t md_fence_len;           // Markdown: length of the opening fence
+    uint8_t md_lang;                // Markdown: language of the open fence, SYN_NONE for plain text
     char    heredoc_tag[SYN_HEREDOC_MAX];
 } SynState;
 
