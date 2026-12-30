@@ -62,6 +62,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "kt") || ieq(name, len, "kts") || ieq(name, len, "kotlin")) return SYN_KOTLIN;
     if (ieq(name, len, "swift")) return SYN_SWIFT;
     if (ieq(name, len, "m") || ieq(name, len, "objc") || ieq(name, len, "objective-c")) return SYN_OBJC;
+    if (ieq(name, len, "mm") || ieq(name, len, "objcpp") || ieq(name, len, "objc++") || ieq(name, len, "objective-c++")) return SYN_OBJCPP;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -533,7 +534,7 @@ static int launch_follows(const char* s, int len, int e) {
     return j + 2 < len && s[j] == '<' && s[j + 1] == '<' && s[j + 2] == '<';
 }
 
-// Objective-C (lex_c with cpp == 3): message syntax, @-directives and Foundation names
+// Objective-C (lex_c mode 3): message syntax, @-directives and Foundation names
 static const char* const OBJC_CONST[] = { "NO", "Nil", "YES", "nil", "nonnull", "nullable", "self", "super", "__autoreleasing",
                                           "__block", "__strong", "__unsafe_unretained", "__weak", "_Nonnull", "_Nullable" };
 static const char* const OBJC_TYPES[] = { "BOOL", "Class", "IMP", "SEL", "id", "instancetype" };
@@ -541,7 +542,9 @@ static const char* const OBJC_TYPES[] = { "BOOL", "Class", "IMP", "SEL", "id", "
 static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) {
     int i = 0;
     int declarer = 0;
-    int objc_line = cpp == 3 && len >= 2 && (s[0] == '-' || s[0] == '+') && s[1] == ' ';   // - (void)foo:(int)x
+    int is_cxx = cpp == 1 || cpp == 2 || cpp == 4;     // C++ keywords and scopes (4: Objective-C++)
+    int is_objc = cpp == 3 || cpp == 4;                 // message syntax and @-directives (4: Objective-C++)
+    int objc_line = is_objc && len >= 2 && (s[0] == '-' || s[0] == '+') && s[1] == ' ';   // - (void)foo:(int)x
     int objc_decl = objc_line;                 // the method name follows the return type's ')'
     if (st->block) {
         int end = find2(s, len, 0, '*', '/');
@@ -617,12 +620,12 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
             declarer = 0;
             continue;
         }
-        if (cpp == 3 && i == 0 && objc_line) {                              // the - or + of a method
+        if (is_objc && i == 0 && objc_line) {                              // the - or + of a method
             emit(o, SK_CONST, 0, 1);
             i = 1;
             continue;
         }
-        if (cpp == 3 && ch == '@' && i + 1 < len) {
+        if (is_objc && ch == '@' && i + 1 < len) {
             if (s[i + 1] == '"') { emit(o, SK_STR, i, i + 1); i++; continue; }   // @"NSString"
             if (is_ident0((unsigned char)s[i + 1])) {                             // @interface, @selector, @try
                 int e = i + 1;
@@ -648,23 +651,23 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
             const char* w = s + i;
             int scoped = i >= 2 && s[i - 1] == ':' && s[i - 2] == ':';
             int kind;
-            if (IN(w, wn, C_CONTROL) || ((cpp == 1 || cpp == 2) && IN(w, wn, CPP_CONTROL))) kind = SK_KW;
-            else if (IN(w, wn, C_KEYWORDS) || ((cpp == 1 || cpp == 2) && IN(w, wn, CPP_KEYWORDS))) kind = SK_CONST;
-            else if (cpp == 3 && IN(w, wn, OBJC_CONST)) kind = SK_CONST;
-            else if (cpp == 3 && IN(w, wn, OBJC_TYPES)) kind = SK_TY;
+            if (IN(w, wn, C_CONTROL) || ((is_cxx) && IN(w, wn, CPP_CONTROL))) kind = SK_KW;
+            else if (IN(w, wn, C_KEYWORDS) || ((is_cxx) && IN(w, wn, CPP_KEYWORDS))) kind = SK_CONST;
+            else if (is_objc && IN(w, wn, OBJC_CONST)) kind = SK_CONST;
+            else if (is_objc && IN(w, wn, OBJC_TYPES)) kind = SK_TY;
             else if (cpp == 2 && IN(w, wn, CUDA_QUAL)) kind = SK_CONST;
             else if (cpp == 2 && IN(w, wn, CUDA_TYPES)) kind = SK_TY;
             else if (cpp == 2 && IN(w, wn, CUDA_BUILTIN)) kind = SK_LIB;
             else if ((wn >= 2 && w[wn - 2] == '_' && w[wn - 1] == 't') || declarer) kind = SK_TY;
             else {
                 int scope = 0;
-                if (cpp == 1 || cpp == 2) {
+                if (is_cxx) {
                     int k = e;
                     while (k < len && is_space((unsigned char)s[k])) k++;
                     scope = k + 1 < len && s[k] == ':' && s[k + 1] == ':';
                 }
                 int objc_sel = 0;
-                if (cpp == 3) {
+                if (is_objc) {
                     int k = e;
                     int colon = k < len && s[k] == ':' && !(k + 1 < len && s[k + 1] == ':');
                     int pv = i - 1;
@@ -678,18 +681,18 @@ static void lex_c(SynRunList* o, const char* s, int len, SynState* st, int cpp) 
                 if (objc_sel) kind = SK_FN;
                 else if (scope) kind = SK_LIB;
                 else if (is_call(s, len, e) || (cpp == 2 && launch_follows(s, len, e))) kind = SK_FN;
-                else if (cpp == 3 && wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes: NSObject, NSString
+                else if (is_objc && wn >= 2 && w[0] >= 'A' && w[0] <= 'Z' && !all_caps(w, wn)) kind = SK_TY;   // classes: NSObject, NSString
                 else if (scoped && ((w[0] >= 'A' && w[0] <= 'Z') || IN(w, wn, CPP_STD_TYPES))) kind = SK_TY;
                 else if (looks_like_type(w, wn, s + e, len - e)) kind = SK_TY;
                 else if (all_caps(w, wn)) kind = SK_CONST;
                 else kind = SK_ID;
             }
-            if (cpp == 3 && objc_decl) {
+            if (is_objc && objc_decl) {
                 int pv = i - 1;
                 while (pv >= 0 && is_space((unsigned char)s[pv])) pv--;
                 if (pv >= 0 && s[pv] == ')') objc_decl = 0;
             }
-            declarer = IN(w, wn, C_DECLARERS) || ((cpp == 1 || cpp == 2) && IN(w, wn, CPP_DECLARERS));
+            declarer = IN(w, wn, C_DECLARERS) || ((is_cxx) && IN(w, wn, CPP_DECLARERS));
             emit(o, kind, i, e);
             i = e;
             continue;
@@ -4869,6 +4872,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_KOTLIN: lex_kt(out, line, len, st);     break;
         case SYN_SWIFT:  lex_swift(out, line, len, st);  break;
         case SYN_OBJC:   lex_c(out, line, len, st, 3);   break;
+        case SYN_OBJCPP: lex_c(out, line, len, st, 4);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
