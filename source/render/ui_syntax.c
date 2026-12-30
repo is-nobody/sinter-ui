@@ -52,6 +52,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "js") || ieq(name, len, "javascript") || ieq(name, len, "mjs") ||
         ieq(name, len, "cjs") || ieq(name, len, "node")) return SYN_JS;
     if (ieq(name, len, "ts") || ieq(name, len, "typescript") || ieq(name, len, "mts") || ieq(name, len, "cts")) return SYN_TS;
+    if (ieq(name, len, "r")) return SYN_R;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -2710,6 +2711,183 @@ static void lex_rb(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+// R
+static const char* const RL_KW[]    = { "break", "else", "for", "if", "in", "next", "repeat", "while" };
+static const char* const RL_CONST[] = { "FALSE", "Inf", "NA", "NA_character_", "NA_complex_", "NA_integer_", "NA_real_",
+                                        "NaN", "NULL", "TRUE", "function" };
+
+// identifiers may contain '.' and '_' and may start with '.' (but not '.' + digit)
+static int rl_ident_char(int c) { return is_word(c) || c == '.'; }
+
+// RL_NUMBER: hex, decimal with fraction and exponent, then an L (integer) or i (complex) suffix
+static int rl_number_end(const char* s, int len, int i) {
+    int p = i;
+    if (s[p] == '0' && p + 1 < len && (s[p + 1] == 'x' || s[p + 1] == 'X')) {
+        p += 2;
+        while (p < len && (is_hex((unsigned char)s[p]) || s[p] == '_')) p++;
+    } else {
+        while (p < len && is_dig((unsigned char)s[p])) p++;
+        if (p < len && s[p] == '.') {
+            p++;
+            while (p < len && is_dig((unsigned char)s[p])) p++;
+        }
+        int e = exp_end(s, len, p);
+        if (e >= 0) p = e;
+    }
+    if (p < len && (s[p] == 'L' || s[p] == 'i')) p++;
+    return p;
+}
+
+// escape at a backslash: \n, \x41, \u00e9, \u{1F600} or one character; returns end
+static int rl_escape_end(const char* s, int len, int i) {
+    int p = i + 1;
+    if (p >= len) return len;
+    if (s[p] == 'u' && p + 1 < len && s[p + 1] == '{') {
+        for (int k = p + 2; k < len; k++) if (s[k] == '}') return k + 1;
+        return p + 1;
+    }
+    if (s[p] == 'x' && p + 1 < len && is_hex((unsigned char)s[p + 1])) return p + 2 < len && is_hex((unsigned char)s[p + 2]) ? p + 3 : p + 2;
+    return p + 1;
+}
+
+// "..." or '...' body from 'from'. Strings may span lines, so an open one stays in st->quote.
+static int rl_str_body(SynRunList* o, const char* s, int len, int seg, int from, int quote, SynState* st) {
+    int k = from;
+    while (k < len) {
+        int c = (unsigned char)s[k];
+        if (c == '\\' && k + 1 < len) {
+            int e = rl_escape_end(s, len, k);
+            emit(o, SK_STR, seg, k);
+            emit(o, SK_ESC, k, e);
+            k = e;
+            seg = e;
+            continue;
+        }
+        if (c == quote) {
+            emit(o, SK_STR, seg, k + 1);
+            st->quote = 0;
+            return k + 1;
+        }
+        k++;
+    }
+    emit(o, SK_STR, seg, len);
+    st->quote = (uint8_t)quote;
+    st->r_close = 0;
+    return len;
+}
+
+// r"(...)", r"[...]", r"{...}" with optional dashes: the body ends at the closer, its dashes, then the quote.
+// An open one stays in st->quote (the opening quote), st->r_close (closer) and st->r_level (dashes).
+static int rl_raw_body(SynRunList* o, const char* s, int len, int seg, int from, SynState* st) {
+    for (int k = from; k < len; k++) {
+        if (s[k] != st->r_close) continue;
+        int n = 0;
+        while (n < st->r_level && k + 1 + n < len && s[k + 1 + n] == '-') n++;
+        if (n == st->r_level && k + 1 + n < len && s[k + 1 + n] == st->quote) {
+            emit(o, SK_STR, seg, k + 2 + n);
+            st->quote = 0;
+            st->r_close = 0;
+            return k + 2 + n;
+        }
+    }
+    emit(o, SK_STR, seg, len);
+    return len;
+}
+
+// is the name ending at e followed (after blanks) by a single '=': an argument name in a call
+static int rl_named_arg(const char* s, int len, int e) {
+    int j = e;
+    while (j < len && is_space((unsigned char)s[j])) j++;
+    return j < len && s[j] == '=' && !(j + 1 < len && s[j + 1] == '=');
+}
+
+// is the name ending at e followed by "<-" or "=" and then the word "function" (a function definition)
+static int rl_defines_fn(const char* s, int len, int e) {
+    int j = e;
+    while (j < len && is_space((unsigned char)s[j])) j++;
+    if (j + 1 < len && s[j] == '<' && s[j + 1] == '-') j += 2;
+    else if (j < len && s[j] == '=' && !(j + 1 < len && s[j + 1] == '=')) j += 1;
+    else return 0;
+    while (j < len && is_space((unsigned char)s[j])) j++;
+    return j + 8 <= len && memcmp(s + j, "function", 8) == 0 && !(j + 8 < len && rl_ident_char((unsigned char)s[j + 8]));
+}
+
+static void lex_r(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    if (st->quote && st->r_close) {                 // a raw string from the line above
+        i = rl_raw_body(o, s, len, 0, 0, st);
+        if (st->quote) return;
+    } else if (st->quote) {                         // a string from the line above
+        int q = st->quote;
+        st->quote = 0;
+        i = rl_str_body(o, s, len, 0, 0, q, st);
+        if (st->quote) return;
+    }
+
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (ch == '#') { emit(o, SK_COM, i, len); return; }
+        if ((ch == 'r' || ch == 'R') && i + 1 < len && (s[i + 1] == '"' || s[i + 1] == '\'')) {
+            // raw string: r"(...)" with optional dashes after the quote
+            int q = s[i + 1], p = i + 2, n = 0;
+            while (p < len && s[p] == '-') { p++; n++; }
+            if (p < len && (s[p] == '(' || s[p] == '[' || s[p] == '{')) {
+                st->r_close = (uint8_t)(s[p] == '(' ? ')' : s[p] == '[' ? ']' : '}');
+                st->r_level = (uint8_t)n;
+                st->quote = (uint8_t)q;
+                i = rl_raw_body(o, s, len, i, p + 1, st);
+                if (st->quote) return;
+                continue;
+            }
+        }
+        if (ch == '"' || ch == '\'') {
+            i = rl_str_body(o, s, len, i, i + 1, ch, st);
+            if (st->quote) return;
+            continue;
+        }
+        if (ch == '`') {                            // `quoted name`
+            int k = i + 1;
+            while (k < len && s[k] != '`') k++;
+            if (k < len) { emit(o, SK_ID, i, k + 1); i = k + 1; }
+            else { emit(o, SK_BAD, i, len); return; }
+            continue;
+        }
+        if (is_dig(ch) || (ch == '.' && i + 1 < len && is_dig((unsigned char)s[i + 1]))) {
+            int e = rl_number_end(s, len, i);
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '{' || ch == '}') {
+            bracket(o, st, ch, 1, 1, i);
+            i++;
+            continue;
+        }
+        if (is_ident0(ch) || ch == '.') {
+            int e = i;
+            while (e < len && rl_ident_char((unsigned char)s[e])) e++;
+            if (e == i) { i++; continue; }
+            const char* w = s + i;
+            int wn = e - i;
+            int member = i > 0 && (s[i - 1] == '$' || s[i - 1] == '@');   // x$name, obj@slot
+            int call = is_call(s, len, e);
+            int kind;
+            if (member) kind = call ? SK_FN : SK_ID;
+            else if (e + 1 < len && s[e] == ':' && s[e + 1] == ':') kind = SK_LIB;          // stats::median
+            else if (st->depth > 0 && rl_named_arg(s, len, e)) kind = SK_VAR;   // f(name = value)
+            else if (rl_defines_fn(s, len, e)) kind = SK_FN;
+            else if (IN(w, wn, RL_KW)) kind = SK_KW;
+            else if (IN(w, wn, RL_CONST)) kind = SK_CONST;
+            else if (call) kind = SK_FN;
+            else kind = SK_ID;
+            emit(o, kind, i, e);
+            i = e;
+            continue;
+        }
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -2722,6 +2900,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_BASH:   lex_bash(out, line, len, st);   break;
         case SYN_JS:     lex_js(out, line, len, st, 0);  break;
         case SYN_TS:     lex_js(out, line, len, st, 1);  break;
+        case SYN_R:      lex_r(out, line, len, st);      break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
