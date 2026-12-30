@@ -974,6 +974,12 @@ void blit_close_x_shared(int ox, int oy, uint32_t c) {
     }
 }
 
+// close glyph at any size: the 9px original stays exact, other sizes box-filter the same grid
+void blit_close_x_sized(int ox, int oy, int size, uint32_t c) {
+    if (size == 9) { blit_close_x_shared(ox, oy, c); return; }
+    ui_painter_blit_cov(ox, oy, size, size, &k_close_x_9[0][0], 9, 9, c);
+}
+
 // largest blit box the scratch row below can hold
 #define UI_COV_BLIT_MAX 512
 
