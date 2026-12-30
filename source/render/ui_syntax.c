@@ -68,6 +68,7 @@ int syn_lang_from_name(const char* name, int len) {
     if (ieq(name, len, "hlsl") || ieq(name, len, "hlsli") || ieq(name, len, "fx") || ieq(name, len, "fxh")) return SYN_HLSL;
     if (ieq(name, len, "glsl") || ieq(name, len, "vert") || ieq(name, len, "frag") || ieq(name, len, "geom") ||
         ieq(name, len, "comp") || ieq(name, len, "tesc") || ieq(name, len, "tese")) return SYN_GLSL;
+    if (ieq(name, len, "json") || ieq(name, len, "jsonc")) return SYN_JSON;
     if (ieq(name, len, "py") || ieq(name, len, "python") || ieq(name, len, "python3")) return SYN_PY;
     if (ieq(name, len, "lua")) return SYN_LUA;
     if (ieq(name, len, "java")) return SYN_JAVA;
@@ -5395,6 +5396,92 @@ static void lex_cmake(SynRunList* o, const char* s, int len, SynState* st) {
     }
 }
 
+static const char* const JSON_LITERALS[] = { "true", "false", "null" };
+
+// JSON (and JSONC: // and /* */ comments)
+// the closing quote of the string opening at i, or -1 when it does not close on this line
+static int json_string_end(const char* s, int len, int i) {
+    for (int k = i + 1; k < len; k++) {
+        if (s[k] == '\\') { k++; continue; }
+        if (s[k] == '"') return k + 1;
+    }
+    return -1;
+}
+
+// a string [i, e) in kind, with escapes (\n, \uXXXX) colored apart
+static void json_string(SynRunList* o, const char* s, int i, int e, int kind) {
+    int seg = i;
+    int k = i + 1;
+    while (k < e - 1) {
+        if (s[k] == '\\' && k + 1 < e - 1) {
+            int stop = (s[k + 1] == 'u') ? k + 6 : k + 2;
+            if (stop > e - 1) stop = e - 1;
+            emit(o, kind, seg, k);
+            emit(o, SK_ESC, k, stop);
+            k = stop;
+            seg = stop;
+            continue;
+        }
+        k++;
+    }
+    emit(o, kind, seg, e);
+}
+
+static void lex_json(SynRunList* o, const char* s, int len, SynState* st) {
+    int i = 0;
+    if (st->block) {                                   // a /* */ comment from the line above
+        int end = find2(s, len, 0, '*', '/');
+        if (end < 0) { emit(o, SK_COM, 0, len); return; }
+        emit(o, SK_COM, 0, end + 2);
+        i = end + 2;
+        st->block = 0;
+    }
+    while (i < len) {
+        int ch = (unsigned char)s[i];
+        if (is_space(ch) || ch == ':' || ch == ',') { i++; continue; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '/') { emit(o, SK_COM, i, len); return; }
+        if (ch == '/' && i + 1 < len && s[i + 1] == '*') {
+            int end = find2(s, len, i + 2, '*', '/');
+            if (end < 0) { emit(o, SK_COM, i, len); st->block = 1; return; }
+            emit(o, SK_COM, i, end + 2);
+            i = end + 2;
+            continue;
+        }
+        if (ch == '{' || ch == '}' || ch == '[' || ch == ']') { bracket(o, st, ch, 1, 1, i); i++; continue; }
+        if (ch == '"') {
+            int e = json_string_end(s, len, i);
+            if (e < 0) { emit(o, SK_BAD, i, len); return; }
+            int j = e;
+            while (j < len && is_space((unsigned char)s[j])) j++;
+            int key = j < len && s[j] == ':';          // "name": value
+            json_string(o, s, i, e, key ? SK_ID : SK_STR);
+            i = e;
+            continue;
+        }
+        if (ch == '-' || is_dig(ch)) {                 // -12.5e+3
+            int e = i;
+            if (s[e] == '-') e++;
+            while (e < len && is_dig((unsigned char)s[e])) e++;
+            if (e < len && s[e] == '.') { e++; while (e < len && is_dig((unsigned char)s[e])) e++; }
+            int x = exp_end(s, len, e);
+            if (x >= 0) e = x;
+            if (e == i + (s[i] == '-' ? 1 : 0)) { emit(o, SK_BAD, i, i + 1); i++; continue; }
+            emit(o, SK_NUM, i, e);
+            i = e;
+            continue;
+        }
+        if (isalpha(ch)) {                             // true, false, null
+            int e = i;
+            while (e < len && isalpha((unsigned char)s[e])) e++;
+            emit(o, (IN(s + i, e - i, JSON_LITERALS)) ? SK_CONST : SK_BAD, i, e);
+            i = e;
+            continue;
+        }
+        emit(o, SK_BAD, i, i + 1);
+        i++;
+    }
+}
+
 // entry point
 void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList* out) {
     out->n = 0;
@@ -5422,6 +5509,7 @@ void syn_lex_line(int lang, const char* line, int len, SynState* st, SynRunList*
         case SYN_CMAKE:  lex_cmake(out, line, len, st);  break;
         case SYN_HLSL:   lex_c(out, line, len, st, 5);   break;
         case SYN_GLSL:   lex_c(out, line, len, st, 6);   break;
+        case SYN_JSON:   lex_json(out, line, len, st);   break;
         case SYN_PY:     lex_py(out, line, len, st);     break;
         case SYN_LUA:    lex_lua(out, line, len, st);    break;
         case SYN_JAVA:   lex_java(out, line, len, st);   break;
