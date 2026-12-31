@@ -234,8 +234,8 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
         else if (i == hover_row) bg = UI_C_TREE_HOVER_BG;            // hovered: subtle wash
 
         if (bg) {
-            // move the selection box further right for parents so it doesn't touch the arrow
-            int hl_x = indent_x + (n->has_children ? UI_ZPX(UI_TREE_DISC_W) - 2 : 2);
+            // start past the disclosure slot, so leaves and parents line up
+            int hl_x = indent_x + UI_ZPX(UI_TREE_DISC_W) - 2;
             int hl_w = inner_x + inner_w - 2 - hl_x;
             if (hl_w > 0)
                 ui_painter_fill_round(hl_x, ry + 1, hl_w,
@@ -247,8 +247,9 @@ void tree_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
             tree_draw_disclosure(indent_x + 4, ry + UI_ZPX(UI_TREE_ROW_H) / 2,
                                  n->expanded, UI_C_TREE_CHEVRON);
 
-        // label starting right of the disclosure slot
-        int text_offset = UI_ZPX(UI_TREE_DISC_W) + (n->has_children ? (UI_ZPX(UI_TREE_DISC_W) - 4) : 0);
+        // label starting right of the disclosure slot, reserved on every row so
+        // siblings share one text column with or without children
+        int text_offset = UI_ZPX(UI_TREE_DISC_W) * 2 - 4;
         float lx   = (float)(indent_x + text_offset);
         float base = ry + (UI_ZPX(UI_TREE_ROW_H) + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;
         
