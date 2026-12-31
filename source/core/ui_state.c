@@ -162,7 +162,7 @@ bool ui_animating_main(UiContext* ctx) {
         WidgetState* s = &ctx->state.entries[i];
         if (s->scroll_y != s->scroll_target) return true;  // still scrolling
         if (s->tab_anim_init) return true;                 // tab strip easing
-        if (s->btn.v != s->btn.to) return true;            // button/checkbox scaling
+        if (s->hot.v != s->hot.to || s->press.v != s->press.to) return true;  // button/checkbox
     }
     if (ui_menubar_animating(ctx)) return true;            // menu pop-in / pop-out
     if (ui_context_menu_animating(ctx)) return true;       // context menu hover fades
@@ -293,18 +293,19 @@ void ui_tick(UiContext* ctx, double dt) {
         ctx->redraw_needed  = true;                      // schedule a repaint
     }
 
-    // button and checkbox scale: quick dip on press, softer rise on hover and release
+    // button and checkbox: the colour fades on hover, the press dips the scale
     {
         double now = sinter_ui_monotonic_seconds();
         for (int i = 0; i < ctx->pool_used; i++) {
             Widget* w = &ctx->pool[i];
             if (w->kind != WK_BUTTON && w->kind != WK_CHECKBOX) continue;
             WidgetState* s = ui_state_get(ctx, w->id);
-            float to = w->disabled ? 0.0f : w->pressed ? -1.0f : w->hovered ? 1.0f : 0.0f;
-            float dur = to < 0.0f ? 0.10f : s->btn.to < 0.0f ? 0.28f : 0.20f;
-            if (to == s->btn.to) dur = s->btn.dur;
-            if (!ui_tween_step(&s->btn, to, dur, now)) continue;
-            // the grown body reaches past the layout rect: damage that margin too
+            float hot_to   = !w->disabled && w->hovered ? 1.0f : 0.0f;
+            float press_to = !w->disabled && w->pressed ? 1.0f : 0.0f;
+            bool  eased    = ui_tween_step(&s->hot, hot_to, UI_BTN_FADE_SEC, now);
+            eased |= ui_tween_step(&s->press, press_to, UI_BTN_PRESS_SEC, now);
+            if (!eased) continue;
+            // the resampled body can bleed a pixel past the layout rect: damage that margin too
             int x  = (int)floorf(w->x + 0.5f), y  = (int)floorf(w->y + 0.5f);
             int ww = (int)floorf(w->w + 0.5f), hh = (int)floorf(w->h + 0.5f);
             int gx = UI_ZPX(UI_BTN_GROW_X), gy = UI_ZPX(UI_BTN_GROW_Y);

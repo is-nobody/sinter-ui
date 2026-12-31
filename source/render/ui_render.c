@@ -55,12 +55,36 @@ static void draw_wrapped(UiContext* ctx, Widget* w, int x, int y, int width, uin
     }
 }
 
+// blends two colours: t 0 gives a, t 1 gives b
+static uint32_t btn_mix(uint32_t a, uint32_t b, float t) {
+    uint32_t out = 0;
+    for (int sh = 0; sh < 32; sh += 8) {
+        float ca = (float)((a >> sh) & 0xFF);
+        float cb = (float)((b >> sh) & 0xFF);
+        out |= (uint32_t)(ca + (cb - ca) * t + 0.5f) << sh;
+    }
+    return out;
+}
+
+// button body colour: rest, eased toward hover, then tinted toward pressed
+static uint32_t button_fill(UiContext* ctx, Widget* w) {
+    if (w->disabled) return UI_C_DIS_BG;              // greyed when disabled
+    WidgetState* st = ui_state_get(ctx, w->id);
+    uint32_t bg = btn_mix(UI_C_ACCENT, UI_C_ACCENT_H, st->hot.v);
+    return btn_mix(bg, UI_C_ACCENT_A, st->press.v);
+}
+
+// checkbox box colour, eased from rest to hover
+static uint32_t checkbox_fill(UiContext* ctx, Widget* w) {
+    WidgetState* st = ui_state_get(ctx, w->id);
+    uint32_t rest  = w->checked ? UI_C_ACCENT : UI_C_INPUT_BG;
+    uint32_t hover = w->checked ? UI_C_ACCENT_H : UI_C_PANEL_ALT;
+    return btn_mix(rest, hover, st->hot.v);
+}
+
 // paints a button body and label into the given rect
 static void draw_button(UiContext* ctx, Widget* w, int x, int y, int ww, int hh, float scale) {
-        uint32_t bg = UI_C_ACCENT;                // default button background
-    if (w->disabled) bg = UI_C_DIS_BG;        // greyed when disabled
-    else if (w->pressed) bg = UI_C_ACCENT_A;  // brighter while pressed
-    else if (w->hovered) bg = UI_C_ACCENT_H;  // slightly brighter on hover
+    uint32_t bg = button_fill(ctx, w);
     ui_painter_fill_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), bg);
     ui_painter_stroke_round(x, y, ww, hh, UI_ZPX(UI_RADIUS), UI_C_BORDER_S);
     uint32_t tc = w->disabled ? UI_C_DIS_FG : UI_C_ACCENT_T;
@@ -90,14 +114,14 @@ static void draw_button(UiContext* ctx, Widget* w, int x, int y, int ww, int hh,
     ui_draw_text_at(ctx, cx, base, w->text.ptr, w->text.len, fs, tc);
 }
 
-// scales the button about its centre: resampled while moving (smooth, subpixel),
-// drawn natively once settled (crisp text)
+// scales the button about its centre on press: resampled while the dip is
+// easing (smooth, subpixel), drawn natively once settled (crisp text)
 static void draw_button_scaled(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
-    UiTween* t = &ui_state_get(ctx, w->id)->btn;
+    WidgetState* st = ui_state_get(ctx, w->id);
     float reach = ww > UI_BTN_REF_W ? UI_BTN_REF_W / ww : 1.0f;
-    float s = 1.0f + t->v * reach * (t->v > 0 ? UI_BTN_HOVER_SCALE : UI_BTN_PRESS_SCALE);
+    float s = 1.0f - UI_BTN_PRESS_DIP * reach * st->press.v;
 
-    if (t->v != t->to && ww > 0 && hh > 0) {
+    if (st->press.v != st->press.to && ww > 0 && hh > 0) {
         uint32_t* img = (uint32_t*)malloc((size_t)ww * (size_t)hh * 4);
         if (img) {
             ui_painter_target_begin(img, ww, hh);
@@ -110,9 +134,9 @@ static void draw_button_scaled(UiContext* ctx, Widget* w, int x, int y, int ww, 
             return;
         }
     }
-    int gx = (int)lroundf(ww * (s - 1.0f) * 0.5f);
-    int gy = (int)lroundf(hh * (s - 1.0f) * 0.5f);
-    draw_button(ctx, w, x - gx, y - gy, ww + 2 * gx, hh + 2 * gy, s);
+    int gx = (int)lroundf(ww * (1.0f - s) * 0.5f);      // inset on each side
+    int gy = (int)lroundf(hh * (1.0f - s) * 0.5f);
+    draw_button(ctx, w, x + gx, y + gy, ww - 2 * gx, hh - 2 * gy, s);
 }
 
 // paints the checkbox box, with its checkmark when checked, at (bx, by)
@@ -125,18 +149,17 @@ static void draw_checkbox_box(Widget* w, int bx, int by, uint32_t fill) {
     if (w->checked) blit_checkmark_shared(bx + 2, by + 4, UI_C_ACCENT_T);
 }
 
-// scales the box about its centre. Unlike the button it stays resampled while
+// scales the box about its centre on press. Unlike the button it stays resampled while
 // held at a scale: the checkmark is a fixed bitmap and would snap back otherwise
 static void draw_checkbox_scaled(UiContext* ctx, Widget* w, int bx, int by) {
-    UiTween* t = &ui_state_get(ctx, w->id)->btn;
-    uint32_t fill = w->checked ? (w->hovered ? UI_C_ACCENT_H : UI_C_ACCENT)
-                               : (w->hovered ? UI_C_PANEL_ALT : UI_C_INPUT_BG);
-    if (t->v == 0.0f) {                                  // at rest: paint natively
+    WidgetState* st = ui_state_get(ctx, w->id);
+    uint32_t fill = checkbox_fill(ctx, w);
+    if (st->press.v == 0.0f) {                           // at rest: paint natively
         draw_checkbox_box(w, bx, by, fill);
         return;
     }
 
-    float s = 1.0f + t->v * (t->v > 0 ? UI_CB_HOVER_SCALE : UI_CB_PRESS_SCALE);
+    float s = 1.0f - UI_BTN_PRESS_DIP * st->press.v;
     uint32_t img[UI_ZPX(UI_CB_SIZE) * UI_ZPX(UI_CB_SIZE)];
     ui_painter_target_begin(img, UI_ZPX(UI_CB_SIZE), UI_ZPX(UI_CB_SIZE));
     // corners take the box colour, so no fringe shows on any parent background

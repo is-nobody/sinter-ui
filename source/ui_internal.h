@@ -201,16 +201,16 @@ typedef struct {
     int   cursor_after;  // caret position after the edit
 } DiffEntry;
 
-// wk_button hover/press scale animation
-#define UI_BTN_HOVER_SCALE 0.04f   // grow on hover (buttons up to UI_BTN_REF_W)
-#define UI_BTN_PRESS_SCALE 0.05f   // shrink while pressed
-#define UI_BTN_REF_W       200.0f  // wider buttons scale less, to move as many pixels
+// wk_button and wk_checkbox motion, like the menubar label: the colour fades
+// in and out on hover, and only the press dips the scale
+#define UI_BTN_FADE_SEC    0.20f   // hover colour fade in or out, seconds
+#define UI_BTN_PRESS_SEC   0.15f   // press dip in or out, seconds
+#define UI_BTN_PRESS_DIP   0.10f   // scale lost at full press (same as the menubar chip)
+#define UI_BTN_REF_W       200.0f  // wider buttons dip less, to move as many pixels
 #define UI_BTN_GROW_X      6       // damage margin around the layout rect, px
 #define UI_BTN_GROW_Y      4
 
 // wk_checkbox shares the button's motion, applied to the box only
-#define UI_CB_HOVER_SCALE  0.06f   // about half a pixel per side at 16px
-#define UI_CB_PRESS_SCALE  0.08f
 #define UI_CB_GROW         2       // damage margin around the box, px
 
 typedef struct {
@@ -230,7 +230,8 @@ typedef struct {
     double   blink_phase;       // cursor blink animation phase
     double   tooltip_hover_start;// wall-clock when hovering started, 0 = idle
     bool     drop_open;         // dropdown expanded state persisted across frames
-    UiTween  btn;               // button/checkbox phase: -1 pressed, 0 rest, 1 hovered
+    UiTween  hot;               // button/checkbox hover colour fade: 0 rest, 1 hovered
+    UiTween  press;             // button/checkbox press dip: 0 up, 1 pressed
     bool     collapsed;         // dock panel collapsed state
 
     // owned text buffer for wk_input widgets
