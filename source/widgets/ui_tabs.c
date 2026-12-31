@@ -517,11 +517,9 @@ void tabs_handle_click(UiContext* ctx, Widget* w) {
 }
 
 // draws a single tab into (tx, ty, tw)
-static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
+static void tabs_draw_one(UiContext* ctx, Widget* w, TabItem* t, bool active,
                           int tx, int ty, int tw,
                           bool hovered, bool dragging) {
-    TabItem* t = &w->tabs[idx];                                  // the tab in question
-    bool active = tabs_is_active(w, idx);                        // is this the selected tab?
 
     // close button is visible on the active tab or the hovered one
     bool close_visible = t->closeable && (active || hovered);    // show only when it matters
@@ -534,7 +532,10 @@ static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
     else if (hovered) bg = UI_C_TAB_BG_HOV;                      // hovered tab: lighter fill
     else              bg = UI_C_TAB_BG;                          // idle tab: default fill
     int tab_h = UI_ZPX(UI_TABS_H) - UI_ZPX(UI_TAB_TOP_PAD) - UI_ZPX(UI_TAB_BOTTOM_PAD);
-    ui_painter_fill_round(tx, ty + UI_ZPX(UI_TAB_TOP_PAD), tw, tab_h, UI_ZPX(UI_TAB_RADIUS), bg);  // rounded tab body
+    int body_r = UI_ZPX(UI_TAB_RADIUS);                          // corner radius, capped by the width
+    if (body_r > tw / 2) body_r = tw / 2;                        // a collapsing tab stays round
+    if (tw > 0)
+        ui_painter_fill_round(tx, ty + UI_ZPX(UI_TAB_TOP_PAD), tw, tab_h, body_r, bg);  // rounded tab body
 
     // foreground priority mirrors the background
     uint32_t fg;                                                 // resolved foreground color
@@ -553,7 +554,8 @@ static void tabs_draw_one(UiContext* ctx, Widget* w, int idx,
 
     int label_x = tx + UI_ZPX(UI_TAB_PAD_X);                             // label left edge
 
-    if (t->label.ptr && t->label.len > 0 && ctx->font) {         // draw only when there is text
+    bool label_room = tw >= UI_ZPX(UI_TAB_PAD_X) + UI_ZPX(UI_TAB_PAD_R) + 4;  // enough width for text
+    if (label_room && t->label.ptr && t->label.len > 0 && ctx->font) {  // draw only when there is text
         float full_w = ui_text_measure_cached(ctx, t->label.ptr, t->label.len, UI_ZFS(UI_FS_BODY));  // full label width
         float base = ty + UI_ZPX(UI_TAB_TOP_PAD) + (tab_h + UI_ZFS(UI_FS_BODY) * 0.7f) * 0.5f;  // vertically centered baseline
 
@@ -615,6 +617,300 @@ static void tabs_draw_add(Widget* w, int ax, int ay) {
     ui_painter_fill_rect(gx,     gy - 5,  1, 10, fg);            // vertical bar
 }
 
+// ---------------------------------------------------------------------------
+// add / close motion: a new tab grows in from zero width, a closed tab collapses
+// as a ghost, and the rest of the strip (and the "+") eases to its new layout
+// ---------------------------------------------------------------------------
+
+#define TAB_MOTION_RATE 32.0f   // ease rate, ~31 ms time constant (same as the drag easing)
+#define TAB_MOTION_SNAP 0.5f    // within half a pixel a value snaps to its target
+
+static bool str_eq(Str a, Str b) {
+    return a.len == b.len && (a.len == 0 || memcmp(a.ptr, b.ptr, (size_t)a.len) == 0);
+}
+
+// identity used to match a tab across frames: its key, or its label when keyless
+static Str tab_ident(const TabItem* t) {
+    return (t->key.ptr && t->key.len > 0) ? t->key : t->label;
+}
+
+// heap copy of a Str; leaves the destination empty when there is nothing to copy
+static void motion_set_str(char** dst, int* dst_len, Str src) {
+    *dst = NULL;
+    *dst_len = 0;
+    if (!src.ptr || src.len <= 0) return;
+    char* c = (char*)malloc((size_t)src.len + 1);
+    if (!c) return;
+    memcpy(c, src.ptr, (size_t)src.len);
+    c[src.len] = 0;
+    *dst = c;
+    *dst_len = src.len;
+}
+
+static void motion_clear(TabMotion* m) {
+    free(m->id);
+    free(m->label);
+    m->id = NULL;
+    m->label = NULL;
+    m->id_len = 0;
+    m->label_len = 0;
+}
+
+static void motion_free_list(TabMotion* list, int n) {
+    if (!list) return;
+    for (int i = 0; i < n; i++) motion_clear(&list[i]);
+    free(list);
+}
+
+// copies the live tabs into a fresh snapshot showing the given positions
+static TabMotion* motion_snapshot(Widget* w, int n, const float* x, const float* wd) {
+    if (n <= 0) return NULL;
+    TabMotion* list = (TabMotion*)calloc((size_t)n, sizeof(TabMotion));
+    if (!list) return NULL;
+    for (int i = 0; i < n; i++) {
+        TabItem* t = &w->tabs[i];
+        motion_set_str(&list[i].id, &list[i].id_len, tab_ident(t));
+        motion_set_str(&list[i].label, &list[i].label_len, t->label);
+        list[i].closeable = t->closeable;
+        list[i].x = x[i];
+        list[i].w = wd[i];
+    }
+    return list;
+}
+
+// replaces the snapshot with the live tabs at the given displayed positions
+static void motion_store(WidgetState* s, Widget* w, int n,
+                         const float* x, const float* wd, float add_x) {
+    motion_free_list(s->tab_prev, s->tab_prev_n);
+    s->tab_prev = motion_snapshot(w, n, x, wd);
+    s->tab_prev_n = s->tab_prev ? n : 0;
+    s->tab_prev_valid = true;
+    s->tab_prev_add_x = add_x;
+}
+
+// true when the snapshot differs from the live tabs in count, identity, label or close flag
+static bool motion_changed(const TabMotion* prev, int pn, Widget* w, int n) {
+    if (pn != n) return true;
+    for (int i = 0; i < n; i++) {
+        TabItem* t = &w->tabs[i];
+        Str pid = { prev[i].id, prev[i].id_len };
+        if (!str_eq(tab_ident(t), pid)) return true;
+        Str plbl = { prev[i].label, prev[i].label_len };
+        if (!str_eq(t->label, plbl) || t->closeable != prev[i].closeable) return true;
+    }
+    return false;
+}
+
+// true when every live tab was already in the snapshot: a reorder or relabel, not an add or close
+static bool motion_same_ids(const TabMotion* prev, int pn, Widget* w, int n) {
+    if (pn != n) return false;
+    for (int i = 0; i < n; i++) {
+        Str id = tab_ident(&w->tabs[i]);
+        bool found = false;
+        for (int j = 0; j < pn && !found; j++) {
+            Str pid = { prev[j].id, prev[j].id_len };
+            found = str_eq(id, pid);
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+// the eased arrays exist and still match the live tab count
+static bool motion_anim_live(const WidgetState* s, int n) {
+    return s->tab_anim_init && s->tab_anim_n == n && s->tab_anim_x && s->tab_anim_w;
+}
+
+// takes a closed tab's strings and keeps it as a ghost that collapses from its width
+static void motion_ghost_push(WidgetState* s, TabMotion* src) {
+    if (s->tab_ghost_n == s->tab_ghost_cap) {
+        int cap = s->tab_ghost_cap > 0 ? s->tab_ghost_cap * 2 : 8;
+        TabMotion* g = (TabMotion*)realloc(s->tab_ghost, sizeof(TabMotion) * (size_t)cap);
+        if (!g) {                                    // out of memory: the tab just disappears
+            motion_clear(src);
+            return;
+        }
+        s->tab_ghost = g;
+        s->tab_ghost_cap = cap;
+    }
+    s->tab_ghost[s->tab_ghost_n++] = *src;          // the ghost now owns the strings
+    src->id = NULL;
+    src->label = NULL;
+    src->id_len = 0;
+    src->label_len = 0;
+}
+
+static void ghost_remove(WidgetState* s, int g) {
+    motion_clear(&s->tab_ghost[g]);
+    s->tab_ghost[g] = s->tab_ghost[--s->tab_ghost_n];   // swap in the last one
+}
+
+// widget-local x of the "+" button at rest: just past the last tab's slot
+static float tabs_add_target(UiContext* ctx, Widget* w) {
+    int wx = (int)floorf(w->x + 0.5f);
+    int ww = (int)floorf(w->w + 0.5f);
+    int slot_tab[TABS_MAX], slot_x[TABS_MAX], slot_w[TABS_MAX];
+    int end = tabs_layout(ctx, w, wx, ww, slot_tab, slot_x, slot_w);
+    return (float)(end - wx);
+}
+
+// a tab was added or closed: match survivors to where they were drawn, start
+// new tabs at zero width, and keep each closed tab as a ghost
+static void motion_begin(WidgetState* s, Widget* w, int n,
+                         const float* tx, const float* tw) {
+    TabMotion* old = s->tab_prev;
+    int pn = s->tab_prev_n;
+
+    bool used[TABS_MAX];                             // old entries claimed by a live tab
+    memset(used, 0, sizeof(used));
+    int from[TABS_MAX];                              // new index -> old index, or -1 if new
+    for (int i = 0; i < n; i++) {
+        from[i] = -1;
+        Str id = tab_ident(&w->tabs[i]);
+        for (int j = 0; j < pn; j++) {
+            Str pid = { old[j].id, old[j].id_len };
+            if (!used[j] && str_eq(id, pid)) {
+                used[j] = true;
+                from[i] = j;
+                break;
+            }
+        }
+    }
+
+    // closed tabs collapse from the width they were last drawn at
+    for (int j = 0; j < pn; j++) {
+        if (!used[j] && old[j].w >= TAB_MOTION_SNAP) motion_ghost_push(s, &old[j]);
+    }
+
+    float* ax = n > 0 ? (float*)malloc(sizeof(float) * (size_t)n) : NULL;
+    float* aw = n > 0 ? (float*)malloc(sizeof(float) * (size_t)n) : NULL;
+    if (n > 0 && (!ax || !aw)) {                     // out of memory: no eased arrays this time
+        free(ax);
+        free(aw);
+        ax = NULL;
+        aw = NULL;
+    }
+    if (ax && aw) {
+        for (int i = 0; i < n; i++) {
+            if (from[i] >= 0) {
+                ax[i] = old[from[i]].x;
+                aw[i] = old[from[i]].w;
+            } else {                                 // a new tab grows from zero width
+                ax[i] = tx[i];
+                aw[i] = 0.0f;
+            }
+        }
+    }
+
+    free(s->tab_anim_x);
+    free(s->tab_anim_w);
+    s->tab_anim_x = ax;
+    s->tab_anim_w = aw;
+    s->tab_anim_n = ax ? n : 0;
+    s->tab_anim_init = true;
+
+    // the snapshot now holds the starting positions; the "+" keeps where it was
+    motion_store(s, w, n, ax ? ax : tx, aw ? aw : tw, s->tab_prev_add_x);
+}
+
+// per-frame motion for one tab strip: detects tabs added, closed or reordered since
+// the last frame, eases the strip toward its layout and collapses closed tabs.
+// returns true while anything still moves or the layout just changed
+bool tabs_motion_update(UiContext* ctx, Widget* w, WidgetState* s, bool drag_active, float dt) {
+    int n = w->tab_count;
+    if (n > TABS_MAX) n = TABS_MAX;
+    if (n < 0) n = 0;
+
+    float tx[TABS_MAX], tw[TABS_MAX];                // layout targets, live tab order
+    if (n > 0) tabs_target_positions(ctx, w, tx, tw);
+    float tend = tabs_add_target(ctx, w);
+
+    bool moved = false;
+    if (!s->tab_prev_valid) {
+        motion_store(s, w, n, tx, tw, tend);         // first sight of this strip: no motion
+    } else if (motion_changed(s->tab_prev, s->tab_prev_n, w, n)) {
+        moved = true;
+        if (motion_same_ids(s->tab_prev, s->tab_prev_n, w, n)) {
+            // reorder or relabel: each slot keeps its displayed position, as before
+            bool live = motion_anim_live(s, n);
+            float ox[TABS_MAX], ow[TABS_MAX];
+            for (int i = 0; i < n; i++) {
+                ox[i] = live ? s->tab_anim_x[i] : tx[i];
+                ow[i] = live ? s->tab_anim_w[i] : tw[i];
+            }
+            motion_store(s, w, n, ox, ow, s->tab_prev_add_x);
+        } else {
+            motion_begin(s, w, n, tx, tw);
+        }
+    }
+
+    if (s->tab_anim_init) {
+        const float k = 1.0f - expf(-dt * TAB_MOTION_RATE);
+        bool live = motion_anim_live(s, n);
+        bool settled = true;
+
+        for (int i = 0; live && i < n; i++) {        // tabs ease to their slots
+            float dx = tx[i] - s->tab_anim_x[i];
+            float dw = tw[i] - s->tab_anim_w[i];
+            if (fabsf(dx) < TAB_MOTION_SNAP) s->tab_anim_x[i] = tx[i];
+            else { s->tab_anim_x[i] += dx * k; settled = false; }
+            if (fabsf(dw) < TAB_MOTION_SNAP) s->tab_anim_w[i] = tw[i];
+            else { s->tab_anim_w[i] += dw * k; settled = false; }
+        }
+
+        float dadd = tend - s->tab_prev_add_x;       // the "+" eases to its slot
+        if (fabsf(dadd) < TAB_MOTION_SNAP) s->tab_prev_add_x = tend;
+        else { s->tab_prev_add_x += dadd * k; settled = false; }
+
+        for (int g = s->tab_ghost_n - 1; g >= 0; g--) {   // closed tabs collapse to nothing
+            TabMotion* m = &s->tab_ghost[g];
+            m->w -= m->w * k;
+            if (m->w < TAB_MOTION_SNAP) ghost_remove(s, g);
+            else settled = false;
+        }
+
+        if (live && s->tab_prev_n == n) {            // the snapshot follows the displayed positions
+            for (int i = 0; i < n; i++) {
+                s->tab_prev[i].x = s->tab_anim_x[i];
+                s->tab_prev[i].w = s->tab_anim_w[i];
+            }
+        }
+
+        if (!settled) moved = true;
+        if (!drag_active && settled) s->tab_anim_init = false;
+    } else if (s->tab_prev_n == n) {
+        for (int i = 0; i < n; i++) {                // idle: displayed positions are the targets
+            s->tab_prev[i].x = tx[i];
+            s->tab_prev[i].w = tw[i];
+        }
+        s->tab_prev_add_x = tend;
+    }
+
+    // publish the eased state for this frame's render
+    bool live = s->tab_anim_init && motion_anim_live(s, n);
+    w->tab_anim_x = live ? s->tab_anim_x : NULL;
+    w->tab_anim_w = live ? s->tab_anim_w : NULL;
+    w->tab_anim_n = live ? n : 0;
+    w->tab_add_x = s->tab_prev_add_x;
+    w->tab_add_x_valid = s->tab_anim_init;
+    w->tab_ghosts = s->tab_ghost;
+    w->tab_ghost_n = s->tab_ghost_n;
+    return moved;
+}
+
+// frees the snapshot and collapsing tabs of a strip's state
+void tabs_motion_release(WidgetState* s) {
+    motion_free_list(s->tab_prev, s->tab_prev_n);
+    s->tab_prev = NULL;
+    s->tab_prev_n = 0;
+    s->tab_prev_valid = false;
+    for (int g = 0; g < s->tab_ghost_n; g++) motion_clear(&s->tab_ghost[g]);
+    free(s->tab_ghost);
+    s->tab_ghost = NULL;
+    s->tab_ghost_n = 0;
+    s->tab_ghost_cap = 0;
+}
+
 // draws the wk_tabs strip into its own rectangle
 void tabs_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
     (void)hh;                                                    // height not used: strip height is fixed
@@ -668,18 +964,32 @@ void tabs_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh) {
             bool active_pass = active || dragging;               // top layer
 
             if (pass == 0 && idle_pass)                          // draw idle tabs first
-                tabs_draw_one(ctx, w, ti, draw_x[i], y, draw_w[i], hovered, dragging);
+                tabs_draw_one(ctx, w, &w->tabs[ti], active, draw_x[i], y, draw_w[i], hovered, dragging);
             if (pass == 1 && hover_pass)                         // then hovered tabs
-                tabs_draw_one(ctx, w, ti, draw_x[i], y, draw_w[i], hovered, dragging);
+                tabs_draw_one(ctx, w, &w->tabs[ti], active, draw_x[i], y, draw_w[i], hovered, dragging);
             if (pass == 2 && active_pass)                        // then active and dragged tabs
-                tabs_draw_one(ctx, w, ti, draw_x[i], y, draw_w[i], hovered, dragging);
+                tabs_draw_one(ctx, w, &w->tabs[ti], active, draw_x[i], y, draw_w[i], hovered, dragging);
         }
+    }
+
+    // closing tabs collapse where they stood
+    for (int g = 0; g < w->tab_ghost_n; g++) {
+        TabMotion* m = &w->tab_ghosts[g];
+        TabItem gt;
+        gt.label = (Str){ m->label, m->label_len };
+        gt.key = (Str){ NULL, 0 };
+        gt.closeable = m->closeable;
+        int gx = x + (int)floorf(m->x + 0.5f);
+        int gw = (int)floorf(m->w + 0.5f);
+        if (gw > 0) tabs_draw_one(ctx, w, &gt, false, gx, y, gw, false, false);
     }
 
     // "+" button after the last tab
     if (w->tab_show_add) {                                       // feature enabled
         int ay = y + (UI_ZPX(UI_TABS_H) - UI_ZPX(UI_TAB_ADD_SZ)) / 2;            // vertically centered
-        tabs_draw_add(w, end_x, ay);                             // draw it at the end of the strip
+        int ax = end_x;                                          // at rest: just past the last tab
+        if (w->tab_add_x_valid) ax = x + (int)floorf(w->tab_add_x + 0.5f);   // eased while the strip moves
+        tabs_draw_add(w, ax, ay);
     }
 
     // the stroke_rect above already draws the bottom hairline, so we skip the manual fill

@@ -527,6 +527,10 @@ Widget* ui_build_tree(UiContext* ctx, Value descr, Widget* parent, int idx) {
             w->tab_anim_w = st->tab_anim_w;                      // hand the state's w array to the renderer
             w->tab_anim_n = st->tab_anim_n;                      // publish the entry count
         }
+        w->tab_add_x_valid = st->tab_anim_init;                  // "+" eases while the strip moves
+        w->tab_add_x       = st->tab_prev_add_x;
+        w->tab_ghosts      = st->tab_ghost;                      // closing tabs, if any
+        w->tab_ghost_n     = st->tab_ghost_n;
     }
 
 

@@ -100,6 +100,7 @@ void state_gc_sweep(UiContext* ctx) {
             free(s->undo_stack);                          // release the undo history
             free(s->redo_stack);                          // release the redo history
             free(s->input_buf);                           // release the owned text buffer
+            tabs_motion_release(s);                       // release the tab snapshot and ghosts
             free(s->tab_anim_x);                          // release the tab animation
             free(s->tab_anim_w);
             free(s->line_starts);                         // release the line-start cache
@@ -343,7 +344,6 @@ void ui_tick(UiContext* ctx, double dt) {
             WidgetState* s = ui_state_get(ctx, w->id);
             int n = w->tab_count;
             if (n > 256) n = 256;
-            if (n <= 0) { s->tab_anim_init = false; continue; }
 
             bool drag_active = (w->tab_drag_idx >= 0);
 
@@ -377,56 +377,7 @@ void ui_tick(UiContext* ctx, double dt) {
                 tabs_moved = true;
             }
 
-            if (!s->tab_anim_init) continue;
-
-            // resize on tab count change (add / close) — just snap to layout
-            if (s->tab_anim_n != n) {
-                free(s->tab_anim_x);
-                free(s->tab_anim_w);
-                s->tab_anim_x = (float*)calloc((size_t)n, sizeof(float));
-                s->tab_anim_w = (float*)calloc((size_t)n, sizeof(float));
-                s->tab_anim_n = n;
-
-                float sx[256], sw[256];
-                tabs_target_positions(ctx, w, sx, sw);
-                for (int j = 0; j < n; j++) {
-                    s->tab_anim_x[j] = sx[j];
-                    s->tab_anim_w[j] = sw[j];
-                }
-                tabs_moved = true;
-            }
-
-            // ease toward the current targets
-            float tx[256], tw[256];
-            tabs_target_positions(ctx, w, tx, tw);
-
-            const float RATE = 32.0f;   // ~31 ms time constant
-            float k = 1.0f - expf((float)-dt * RATE);
-
-            bool settled = true;
-            for (int j = 0; j < n; j++) {
-                float dx = tx[j] - s->tab_anim_x[j];
-                float dw = tw[j] - s->tab_anim_w[j];
-                if (fabsf(dx) < 0.5f) s->tab_anim_x[j] = tx[j];
-                else { s->tab_anim_x[j] += dx * k; settled = false; }
-                if (fabsf(dw) < 0.5f) s->tab_anim_w[j] = tw[j];
-                else { s->tab_anim_w[j] += dw * k; settled = false; }
-            }
-
-            if (!settled) tabs_moved = true;
-
-            // mirror onto the live widget for the renderer
-            w->tab_anim_x = s->tab_anim_x;
-            w->tab_anim_w = s->tab_anim_w;
-            w->tab_anim_n = s->tab_anim_n;
-
-            // once the drag ends and the animation settles
-            if (!drag_active && settled) {
-                s->tab_anim_init = false;
-                w->tab_anim_x = NULL;
-                w->tab_anim_w = NULL;
-                w->tab_anim_n = 0;
-            }
+            if (tabs_motion_update(ctx, w, s, drag_active, (float)dt)) tabs_moved = true;
         }
 
         if (tabs_moved) {

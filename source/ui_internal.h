@@ -63,6 +63,16 @@ typedef struct {
     bool closeable;     // true when the tab shows a close button
 } TabItem;
 
+// one tab as drawn last frame, or one tab still collapsing after a close
+typedef struct {
+    char*  id;          // identity: the key, or the label for keyless tabs (owned)
+    int    id_len;
+    char*  label;       // display text (owned)
+    int    label_len;
+    bool   closeable;   // close button flag at the time it was drawn
+    float  x, w;        // widget-local position and width
+} TabMotion;
+
 typedef struct Widget Widget;            // forward declaration for self-reference
 struct Widget {
     WidgetKind kind;                     // discriminator for rendering and behavior
@@ -172,6 +182,10 @@ struct Widget {
     float*   tab_anim_x;
     float*   tab_anim_w;
     int      tab_anim_n;
+    TabMotion* tab_ghosts;      // tabs closing right now, drawn collapsing
+    int        tab_ghost_n;
+    float      tab_add_x;       // eased x of the "+" button, widget-local
+    bool       tab_add_x_valid; // true while the strip is easing
 
     double scroll_y, content_h;          // vertical scroll offset and content height
 };
@@ -239,6 +253,15 @@ typedef struct {
     float* tab_anim_w;
     int    tab_anim_n;
     bool   tab_anim_init;       // true while the animation is running
+
+    // wk_tabs add / close motion
+    TabMotion* tab_prev;        // tabs as drawn last frame
+    int        tab_prev_n;
+    bool       tab_prev_valid;
+    float      tab_prev_add_x;  // the "+" button's last drawn x
+    TabMotion* tab_ghost;       // closed tabs still collapsing
+    int        tab_ghost_n;
+    int        tab_ghost_cap;
 
     // wk_text_area line-start cache
     int*      line_starts;      // byte offset of the start of each line

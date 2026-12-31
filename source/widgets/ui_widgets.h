@@ -104,6 +104,10 @@ void tabs_target_positions(UiContext* ctx, Widget* w,
 
 // draws the wk_tabs strip into its own rectangle
 void tabs_render(UiContext* ctx, Widget* w, int x, int y, int ww, int hh);
+// per-frame add / close / reorder motion for one strip; true while it still moves
+bool tabs_motion_update(UiContext* ctx, Widget* w, WidgetState* s, bool drag_active, float dt);
+// frees the snapshot and any collapsing tabs held by a strip's state
+void tabs_motion_release(WidgetState* s);
 
 // records the pressed tab / "+" button and the pointer x at press time
 void tabs_handle_mousedown(UiContext* ctx, Widget* w, int x, int y);
