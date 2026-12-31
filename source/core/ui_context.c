@@ -69,6 +69,7 @@ static void free_state_entry(WidgetState* s) {
     free(s->syn_states);
     syn_runs_free(&s->syn_runs);
     tabs_motion_release(s);
+    tree_motion_release(s);
     free(s->tab_anim_x);
     free(s->tab_anim_w);
     free(s->line_starts);

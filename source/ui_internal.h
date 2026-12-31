@@ -54,7 +54,24 @@ typedef struct {
     int  depth;         // indentation depth, 0 for root nodes
     bool has_children;  // true when this node carries a non-empty nodes array
     bool expanded;      // true when children are visible
+    int      parent;    // row index of the parent, -1 for root rows
+    uint64_t key_hash;  // hash of the key (or label), stable across rebuilds
 } TreeNode;
+
+// wk_tree row motion, allocated on first use (see ui_tree.c)
+typedef struct UiTreeMotion UiTreeMotion;
+
+// wk_tree row motion, like the menu rows and the menubar chip: the hover
+// highlight fades in and out, a press dips its scale, the disclosure turns,
+// and rows revealed by an expansion fade and slide in
+#define UI_TREE_FADE_SEC       0.14f   // hover fade in or out, seconds (as MENU_HOVER_SEC)
+#define UI_TREE_PRESS_SEC      0.15f   // press dip in or out, seconds (as the menubar chip)
+#define UI_TREE_PRESS_DIP      0.10f   // highlight scale lost at full press (as the menubar chip)
+#define UI_TREE_TURN_SEC       0.16f   // disclosure turn, collapsed to expanded, seconds
+#define UI_TREE_REVEAL_SEC     0.20f   // a revealed row fades and slides in, seconds
+#define UI_TREE_REVEAL_STAGGER 0.015f  // delay between the rows one expansion reveals, seconds
+#define UI_TREE_REVEAL_MAX_ST  8       // rows past this many share the longest delay
+#define UI_TREE_REVEAL_SLIDE   6       // px a revealed row starts above its resting place
 
 // one tab in a wk_tabs strip
 typedef struct {
@@ -233,6 +250,7 @@ typedef struct {
     UiTween  hot;               // button/checkbox hover colour fade: 0 rest, 1 hovered
     UiTween  press;             // button/checkbox press dip: 0 up, 1 pressed
     bool     collapsed;         // dock panel collapsed state
+    UiTreeMotion* tree_motion;  // wk_tree row motion, null until a tree has rows
 
     // owned text buffer for wk_input widgets
     char*      input_buf;       // malloc'd, null terminated, or null
@@ -982,6 +1000,11 @@ void ui_context_menu_render(UiContext* ctx);
 
 // true while a row hover fade in the open context menu is still easing
 bool ui_context_menu_animating(UiContext* ctx);
+
+// wk_tree row motion: ease every row toward its target, damaging the tree while it moves
+void ui_tree_tick(UiContext* ctx, double now);
+// true while any wk_tree row is still easing
+bool ui_tree_animating(UiContext* ctx);
 
 // keeps the context menu repainting while its hover fades move
 void ui_context_menu_tick(UiContext* ctx);

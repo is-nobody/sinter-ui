@@ -101,6 +101,7 @@ void state_gc_sweep(UiContext* ctx) {
             free(s->redo_stack);                          // release the redo history
             free(s->input_buf);                           // release the owned text buffer
             tabs_motion_release(s);                       // release the tab snapshot and ghosts
+            tree_motion_release(s);                       // release the tree row motion
             free(s->tab_anim_x);                          // release the tab animation
             free(s->tab_anim_w);
             free(s->line_starts);                         // release the line-start cache
@@ -166,6 +167,7 @@ bool ui_animating_main(UiContext* ctx) {
     }
     if (ui_menubar_animating(ctx)) return true;            // menu pop-in / pop-out
     if (ui_context_menu_animating(ctx)) return true;       // context menu hover fades
+    if (ui_tree_animating(ctx)) return true;               // tree row fades, presses, reveals
     if (ui_titlebar_animating(ctx)) return true;           // titlebar button hover fades
     // Notification popups are separate native windows, but their animation
     // ticks are driven by sinter_ui_pump. Keep the display-clock pacing armed
@@ -320,6 +322,7 @@ void ui_tick(UiContext* ctx, double dt) {
         ui_menubar_tick(ctx, now);
         ui_context_menu_tick(ctx);
         ui_titlebar_tick(ctx);
+        ui_tree_tick(ctx, now);
     }
 
     // caret blink: only the focused widget has a phase
