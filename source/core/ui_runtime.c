@@ -680,7 +680,7 @@ Value sinter_ui_impl_next_event(UiContext* ctx, int argc, Value* argv) {
     ctx->queue.count--;                                           // one fewer queued event
 
     Value t = ui_event_to_table(ctx, &ev);                        // convert to a value table
-    free(ev.str_value);                                           // release the event's owned string
+    ui_event_free(&ev);                                           // release the event's owned strings
     return t;                                                     // return the event table
 }
 
@@ -704,7 +704,7 @@ void ui_run_loop(UiContext* ctx, sinter_ui_run_fn fn, void* user) {
             ctx->queue.count--;                       // one fewer queued event
 
             Value ev_tbl = ui_event_to_table(ctx, &ev);  // convert to value table
-            free(ev.str_value);                       // release the event's owned string
+            ui_event_free(&ev);                       // release the event's owned strings
 
             // the callback owns the returned tree table (or none)
             Value result = (Value)fn(user, (sinter_ui_value)ev_tbl);

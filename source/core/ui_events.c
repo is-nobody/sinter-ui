@@ -16,7 +16,7 @@ void ui_event_push(UiContext* ctx, const UiEvent* ev) {
         for (int i = 0; i < ctx->queue.count; i++) {
             UiEvent* q = &ctx->queue.events[i];
             if (q->kind == EV_CHANGE && q->widget_id == ev->widget_id) {
-                free(q->str_value);            // release the superseded payload
+                ui_event_free(q);              // release the superseded strings
                 *q = *ev;                      // take ownership of the new one
                 return;
             }
@@ -64,7 +64,7 @@ Value ui_event_to_table(UiContext* ctx, const UiEvent* ev) {
     uival_table_set(t, k, v); uival_value_decref(k); uival_value_decref(v);
 
     k = ui_intern(ctx, "key");                                // "key" = user key string
-    if (ev->key_name[0]) {
+    if (ev->key_name && ev->key_name[0]) {
         v = MAKE_STRING(uival_string_create(ev->key_name, (int)strlen(ev->key_name)));
         uival_table_set(t, k, v); uival_value_decref(k); uival_value_decref(v);
     } else {
@@ -84,9 +84,6 @@ Value ui_event_to_table(UiContext* ctx, const UiEvent* ev) {
         v = MAKE_NUMBER(ev->num_value);                   // numeric widget: value is a number
     } else if (ev->str_value && strcmp(ev->widget_type, "tab_close") != 0) {
         v = MAKE_STRING(uival_string_create(ev->str_value, (int)strlen(ev->str_value)));
-    } else if (ev->payload_skipped) {
-        // huge text_area, undo/redo path: do not allocate a full copy
-        v = MAKE_STRING(uival_string_create("", 0));
     } else if (ev->str_value == NULL &&
                ev->kind == EV_CHANGE &&
                (strcmp(ev->widget_type, "input")     == 0 ||
@@ -159,7 +156,7 @@ void sinter_ui_fire_click_b(UiContext* ctx, Widget* w, int button) {
         ev.kind = EV_RIGHT_CLICK;
         ev.widget_id = w->id;
         strncpy(ev.widget_type, widget_kind_name(w->kind), 15);
-        if (w->key_str) strncpy(ev.key_name, w->key_str, 63);
+        if (w->key_str) ev.key_name = ui_event_key(w->key_str, -1);
         ev.mouse_x = ctx->input.x;
         ev.mouse_y = ctx->input.y;
         ui_event_push(ctx, &ev);
@@ -180,7 +177,7 @@ void sinter_ui_fire_click_b(UiContext* ctx, Widget* w, int button) {
     ev.kind = EV_CLICK;                                           // click kind
     ev.widget_id = w->id;                                         // source widget id
     strncpy(ev.widget_type, widget_kind_name(w->kind), 15);       // widget type name
-    if (w->key_str) strncpy(ev.key_name, w->key_str, 63);         // user key if present
+    if (w->key_str) ev.key_name = ui_event_key(w->key_str, -1);         // user key if present
     ev.mouse_x = ctx->input.x;                                    // record pointer position
     ev.mouse_y = ctx->input.y;
     ui_event_push(ctx, &ev);                                      // enqueue the click
@@ -190,7 +187,7 @@ void sinter_ui_fire_click_b(UiContext* ctx, Widget* w, int button) {
         cev.kind = EV_CHANGE;
         cev.widget_id = w->id;
         strncpy(cev.widget_type, widget_kind_name(w->kind), 15);   // "checkbox"
-        if (w->key_str) strncpy(cev.key_name, w->key_str, 63);
+        if (w->key_str) cev.key_name = ui_event_key(w->key_str, -1);
         cev.bool_value = !w->checked;                              // new value is the inverse
         ui_event_push(ctx, &cev);
     }

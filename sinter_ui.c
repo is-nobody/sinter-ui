@@ -1018,7 +1018,7 @@ void sinter_ui_poll_events(SinterUIContext* ctx, SinterUIHandler handler, void* 
     UiEvent ue;
     while (ui_event_pop(c, &ue)) {
         Value tbl = ui_event_to_table(c, &ue);
-        free(ue.str_value);                 // release the owned string payload
+        ui_event_free(&ue);                 // release the owned strings
         if (IS_TABLE(tbl)) {
             SinterUIEvent ev;
             ev.table = tbl;

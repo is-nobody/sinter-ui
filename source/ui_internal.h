@@ -6,6 +6,8 @@
 #ifndef UI_INTERNAL_H
 #define UI_INTERNAL_H
 
+#include <string.h>
+#include <stdlib.h>
 #include "ui_layer.h"   // UiTween
 
 #include "sinter_ui_value.h"
@@ -319,11 +321,10 @@ typedef struct {
     EventKind kind;              // which kind of event this is
     uint64_t  widget_id;         // source widget id (0 if not applicable)
     char      widget_type[16];   // widget kind name, truncated to fit
-    char      key_name[64];      // user key string, truncated to fit
+    char*     key_name;          // owned copy of the user key; null when none
     double    num_value;         // numeric payload (slider, scroll)
     bool      bool_value;        // boolean payload (checkbox)
     char*     str_value;         // heap-owned string payload, or null
-    bool      payload_skipped;   // internal: change came from undo/redo on a huge buffer
     int       key_code;          // platform key code for key events
     int       mods;              // modifier bitmask for key events
     int       mouse_x, mouse_y;  // pointer position for pointer events
@@ -825,6 +826,23 @@ bool ui_tooltip_timer_pending(UiContext* ctx);
 
 // fetch or create per-widget persistent state
 WidgetState* ui_state_get(UiContext* ctx, uint64_t id);
+
+// heap copy of a widget key for UiEvent.key_name; len < 0 means zero-terminated
+static inline char* ui_event_key(const char* s, int len) {
+    if (!s) return NULL;
+    size_t n = len < 0 ? strlen(s) : (size_t)len;
+    char* out = (char*)malloc(n + 1);
+    if (!out) return NULL;
+    memcpy(out, s, n);
+    out[n] = 0;
+    return out;
+}
+
+// releases the strings a dequeued or superseded event owns
+static inline void ui_event_free(UiEvent* ev) {
+    free(ev->str_value);
+    free(ev->key_name);
+}
 
 // enqueue an event
 void ui_event_push(UiContext* ctx, const UiEvent* ev);

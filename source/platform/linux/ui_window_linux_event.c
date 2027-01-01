@@ -54,6 +54,11 @@ static int map_key(KeySym ks, char* out_utf8, int* out_len) {
     return (int)ks;                                      // keycode is the keysym value
 }
 
+// letter key codes are upper case on every platform; the typed text keeps its case
+static int letter_upper(int key) {
+    return (key >= 'a' && key <= 'z') ? key - 'a' + 'A' : key;
+}
+
 // slot of the overlay window an event came from, -1 when it is not one
 static int overlay_index_for_window(UiWindow* w, Window win) {
     if (!w) return -1;
@@ -179,7 +184,7 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
                     if (status == XBufferOverflow) len = 0;  // too long: drop the batch
                     if (len < 0) len = 0;
                     buf[len] = 0;
-                    out->key = (int)ks;                  // keysym for non-text keys
+                    out->key = letter_upper((int)ks);    // keysym for non-text keys
 
                     // some im implementations report control keys
                     bool printable = true;
@@ -202,7 +207,7 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
 
                 KeySym ks = XLookupKeysym(&e.xkey, 0);   // fallback: ascii only
                 char buf[8] = {0}; int len = 0;
-                out->key = map_key(ks, buf, &len);       // translate to sinter keycode
+                out->key = letter_upper(map_key(ks, buf, &len));  // translate to sinter keycode
                 if (len) { memcpy(out->utf8, buf, len); out->utf8_len = len; }
                 else out->utf8_len = 0;
                 out->kind = UW_EV_KEYDOWN;

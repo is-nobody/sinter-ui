@@ -326,7 +326,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                         ev.kind = EV_CHANGE;
                         ev.widget_id = dw->id;
                         strncpy(ev.widget_type, "panel_resize", 15);
-                        if (dw->key_str) strncpy(ev.key_name, dw->key_str, 63);
+                        if (dw->key_str) ev.key_name = ui_event_key(dw->key_str, -1);
                         ev.num_value = new_w;
                         ui_event_push(ctx, &ev);
                     }
@@ -646,7 +646,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                         cev.kind = EV_CHANGE;
                         cev.widget_id = open_drop->id;
                         strncpy(cev.widget_type, "dropdown", 15);
-                        if (open_drop->key_str) strncpy(cev.key_name, open_drop->key_str, 63);
+                        if (open_drop->key_str) cev.key_name = ui_event_key(open_drop->key_str, -1);
                         cev.str_value = (char*)malloc((size_t)opt->len + 1);
                         memcpy(cev.str_value, opt->ptr, (size_t)opt->len);
                         cev.str_value[opt->len] = 0;
@@ -683,7 +683,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
                                 cev.kind = EV_CHANGE;
                                 cev.widget_id = h->id;
                                 strncpy(cev.widget_type, "panel_close", 15);
-                                if (h->key_str) strncpy(cev.key_name, h->key_str, 63);
+                                if (h->key_str) cev.key_name = ui_event_key(h->key_str, -1);
                                 cev.bool_value = false;
                                 ui_event_push(ctx, &cev);
                                 

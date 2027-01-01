@@ -94,7 +94,7 @@ void sinter_ui_context_free(UiContext* ctx) {
     free(ctx->dlg_base);                                          // free the dialog fade base cache
     dialog_clear(&ctx->dialog);                                   // release any open dialog strings
     ui_wrap_cache_free(ctx);                                      // free the wrap cache and its line arrays
-    for (int i = 0; i < ctx->queue.count; i++) free(ctx->queue.events[i].str_value);  // release queued event strings
+    for (int i = 0; i < ctx->queue.count; i++) ui_event_free(&ctx->queue.events[i]);  // release queued event strings
     free(ctx->queue.events);                                      // free the event queue array
     if (ctx->font)   ui_font_free(ctx->font);                     // release the font
     if (ctx->window) ui_window_destroy(ctx->window);              // release the host window

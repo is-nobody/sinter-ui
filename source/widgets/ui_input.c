@@ -442,20 +442,15 @@ void input_splice_inplace(UiContext* ctx, Widget* w, int a, int b,
 }
 
 // emits a change event for an input widget
-#define PUSH_INPUT_SKIP_PAYLOAD_BYTES (4 * 1024 * 1024)        // skip copy above 4 MB
-
 void push_input_change_ex(UiContext* ctx, Widget* w, bool undo_redo) {
     UiEvent ev; memset(&ev, 0, sizeof(ev));
     ev.kind = EV_CHANGE;
     ev.widget_id = w->id;
     strncpy(ev.widget_type, (w->kind == WK_TEXT_AREA) ? "text_area" : "input", 15);
-    if (w->key_str) strncpy(ev.key_name, w->key_str, 63);
+    if (w->key_str) ev.key_name = ui_event_key(w->key_str, -1);
     ev.str_value = NULL;
     ev.num_value = (double)w->input_value.len;
-    if (undo_redo && (w->kind == WK_TEXT_AREA) &&
-        w->input_value.len > PUSH_INPUT_SKIP_PAYLOAD_BYTES) {
-        ev.payload_skipped = true;
-    }
+    (void)undo_redo;   // undo and redo report the full text like any other edit
     ui_event_push(ctx, &ev);
     ctx->geometry_dirty = true;
 }

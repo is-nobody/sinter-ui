@@ -281,7 +281,7 @@ void menu_fire_item_event(UiContext* ctx, UiMenuItem* it) {
     ev.kind = EV_CLICK;
     ev.widget_id = 0;
     strncpy(ev.widget_type, "menuitem", 15);
-    if (it->key) strncpy(ev.key_name, it->key, 63);
+    if (it->key) ev.key_name = ui_event_key(it->key, -1);
     ev.mouse_x = ctx->input.x;
     ev.mouse_y = ctx->input.y;
     ui_event_push(ctx, &ev);

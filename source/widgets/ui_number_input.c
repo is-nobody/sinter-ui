@@ -52,7 +52,7 @@ void ui_number_step(UiContext* ctx, Widget* w, double step) {
     ev.kind = EV_CHANGE;
     ev.widget_id = w->id;
     strncpy(ev.widget_type, "number_input", 15);
-    if (w->key_str) strncpy(ev.key_name, w->key_str, 63);
+    if (w->key_str) ev.key_name = ui_event_key(w->key_str, -1);
     ev.num_value = val;
     
     ui_event_push(ctx, &ev);

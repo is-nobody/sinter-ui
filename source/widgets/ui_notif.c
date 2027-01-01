@@ -65,7 +65,7 @@ void notif_emit_close(UiContext* ctx, UiNotification* n) {
     UiEvent ev; memset(&ev, 0, sizeof(ev));              // zero the event
     ev.kind = EV_NOTIFICATION;                           // notification kind
     strncpy(ev.widget_type, "notification", 15);         // widget type name
-    if (n->key) strncpy(ev.key_name, n->key, 63);        // propagate the script key
+    if (n->key) ev.key_name = ui_event_key(n->key, -1);        // propagate the script key
     ev.bool_value = true;                                // closed
     ui_event_push(ctx, &ev);                             // enqueue the event
 }

@@ -54,6 +54,7 @@ int map_vk_to_keysym(int vk) {
         case VK_NEXT:   return 0xFF56;                   // page down
         case VK_END:    return 0xFF57;                   // end
         case VK_DELETE: return 0xFFFF;                   // delete
+        case VK_INSERT: return 0xFF63;                   // insert
         case VK_F1:     return 0xFFBE;                   // function keys
         case VK_F2:     return 0xFFBF;
         case VK_F3:     return 0xFFC0;

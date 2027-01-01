@@ -392,9 +392,7 @@ bool tabs_handle_mouseup(UiContext* ctx, Widget* w, int x, int y) {
             // key_name carries the moved tab's key
             TabItem* t = &w->tabs[from];                     // the tab being moved
             if (t->key.ptr && t->key.len > 0) {
-                int copy = t->key.len < 63 ? t->key.len : 63;
-                memcpy(ev.key_name, t->key.ptr, (size_t)copy);
-                ev.key_name[copy] = 0;                       // null terminate
+                ev.key_name = ui_event_key(t->key.ptr, t->key.len);
             }
             // num_value = destination index, scroll_dy = source index
             ev.num_value = (double)to;                       // destination slot
@@ -465,7 +463,7 @@ void tabs_handle_click(UiContext* ctx, Widget* w) {
         ev.kind = EV_CLICK;                                      // click kind
         ev.widget_id = w->id;                                    // source widget id
         strncpy(ev.widget_type, "tab_add", 15);                  // widget type name
-        if (w->key_str) strncpy(ev.key_name, w->key_str, 63);    // tabs widget key, if any
+        if (w->key_str) ev.key_name = ui_event_key(w->key_str, -1);    // tabs widget key, if any
         ev.mouse_x = ctx->input.x;                               // pointer x
         ev.mouse_y = ctx->input.y;                               // pointer y
         ui_event_push(ctx, &ev);                                 // enqueue the add event
@@ -484,9 +482,7 @@ void tabs_handle_click(UiContext* ctx, Widget* w) {
     ev.mouse_x = ctx->input.x;                                   // pointer x
     ev.mouse_y = ctx->input.y;                                   // pointer y
     if (t->key.ptr && t->key.len > 0) {                          // per-tab key present?
-        int copy = t->key.len < 63 ? t->key.len : 63;            // clamp to the key_name buffer
-        memcpy(ev.key_name, t->key.ptr, (size_t)copy);           // copy the key bytes
-        ev.key_name[copy] = 0;                                   // null terminate
+        ev.key_name = ui_event_key(t->key.ptr, t->key.len);
     }
 
     if (w->tab_press_close) {                                    // press was on the close button

@@ -195,9 +195,7 @@ void tree_handle_press(UiContext* ctx, Widget* w, int button) {
     ev.mouse_y = ctx->input.y;
     strncpy(ev.widget_type, "tree", 15);
     if (n->key.ptr && n->key.len > 0) {
-        int copy = n->key.len < 63 ? n->key.len : 63;
-        memcpy(ev.key_name, n->key.ptr, (size_t)copy);
-        ev.key_name[copy] = 0;
+        ev.key_name = ui_event_key(n->key.ptr, n->key.len);
     }
 
     if (button == 3) {

@@ -184,7 +184,7 @@ static void dialog_emit_json(UiContext* ctx, int btn_idx) {
     UiEvent ev; memset(&ev, 0, sizeof(ev));                                     // zero the event
     ev.kind = EV_DIALOG;                                                        // dialog event kind
     strncpy(ev.widget_type, "dialog", 15);                                      // widget type name
-    if (d->key) strncpy(ev.key_name, d->key, 63);                               // script key, if any
+    if (d->key) ev.key_name = ui_event_key(d->key, -1);                               // script key, if any
     ev.str_value = buf;                                                         // hand off the payload
     ui_event_push(ctx, &ev);                                                    // enqueue the event
 }
