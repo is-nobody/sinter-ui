@@ -400,8 +400,8 @@ static double mach_ticks_to_sec(uint64_t ticks) {
 // the display link callback: records the target output time, nothing else
 static CVReturn vsync_callback(CVDisplayLinkRef dl, const CVTimeStamp* now,
                                const CVTimeStamp* out, CVOptionFlags flags,
-                               void* user) {
-    (void)dl; (void)now; (void)flags; (void)user;           // unused
+                               CVOptionFlags* flags_out, void* user) {
+    (void)dl; (void)now; (void)flags; (void)flags_out; (void)user;
     g_last_vsync_mach = out->hostTime;                      // output time in mach ticks
     return kCVReturnSuccess;
 }
