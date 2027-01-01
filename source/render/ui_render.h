@@ -63,6 +63,7 @@ void blit_close_x_shared(int ox, int oy, uint32_t c);
 void blit_close_x_sized(int ox, int oy, int size, uint32_t c);
 
 // draws the custom titlebar into the current framebuffer
+bool ui_titlebar_visible(UiContext* ctx);
 void ui_render_titlebar(UiContext* ctx);
 
 // draws the tree into the current framebuffer

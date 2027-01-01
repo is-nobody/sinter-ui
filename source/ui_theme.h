@@ -62,6 +62,8 @@
 #define UI_SCROLL_W     10             // scrollbar width in pixels
 #define UI_FOCUS_W      2              // focus ring width in pixels
 
+// Keep the custom titlebar height consistent across macOS, Linux, and Windows.
+// On macOS the native traffic lights remain vertically aligned within this strip.
 #define UI_TITLEBAR_H     35           // custom titlebar height in pixels
 #define UI_TB_RESIZE      5            // resize border thickness in pixels
 
@@ -242,6 +244,16 @@
 // page zoom: ui_zoom_scale is the zoom as a factor (1.0 = 100%), set by sinter_ui_set_zoom.
 // every px-valued metric is read through UI_ZPX or UI_ZFS, so the whole layout scales together.
 extern float ui_zoom_scale;
+
+// composition parts of ui_zoom_scale: the public zoom factor and the platform
+// backing (device pixel) multiplier. the macos backend raises the backing to
+// the screen's scale factor (2.0 on retina) so the framebuffer is rendered
+// 1:1 with device pixels instead of being stretched; see ui_zoom.c
+extern float ui_zoom_user;
+extern float ui_zoom_backing;
+
+// sets the backing (device pixel) multiplier and recomposes ui_zoom_scale
+void ui_zoom_set_backing(float backing);
 
 // scales a whole-pixel metric; a positive metric never rounds down to nothing
 static inline int UI_ZPX(int v) {

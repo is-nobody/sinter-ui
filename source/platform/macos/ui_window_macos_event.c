@@ -18,6 +18,11 @@
 // intern a selector
 #define OBJC_SEL(n) sel_registerName(n)
 
+// msgSend casts for the event pump (kept local; other macos files own copies)
+#define MSG_id0(r, s)    ((id   (*)(id, SEL))objc_msgSend)((id)(r), (SEL)(s))
+#define MSG_void0(r, s)  ((void (*)(id, SEL))objc_msgSend)((id)(r), (SEL)(s))
+#define MSG_void1(r, s, a) ((void (*)(id, SEL, id))objc_msgSend)((id)(r), (SEL)(s), (id)(a))
+
 // nsevent type codes (avoids importing appkit)
 #define NS_EV_LEFT_MOUSE_DOWN        1
 #define NS_EV_LEFT_MOUSE_UP          2
@@ -48,6 +53,45 @@ typedef struct {
 #define SAVED_MAX 64
 static SavedEvent g_saved[SAVED_MAX];    // saved-event ring
 static int        g_saved_count = 0;     // number of live entries
+
+// fetch an nsrect-shaped property honoring the platform abi (stret on x86_64)
+static SinterNSRect ev_msg_rect(id r, SEL s) {
+#if defined(__x86_64__) && !defined(__arm64__)
+    SinterNSRect out;
+    ((void (*)(SinterNSRect*, id, SEL))objc_msgSend_stret)(&out, (id)r, (SEL)s);
+    return out;
+#else
+    return ((SinterNSRect (*)(id, SEL))objc_msgSend)(r, s);
+#endif
+}
+
+// hand a native event to appkit's dispatcher: this drives the system traffic
+// lights, the menu bar, click-through activation and the resize edge loops
+static void app_send_event(id ev) {
+    if (!ev) return;
+    id app = ((id (*)(id, SEL))objc_msgSend)(OBJC_CLS("NSApplication"),
+                                             OBJC_SEL("sharedApplication"));
+    if (app) MSG_void1(app, OBJC_SEL("sendEvent:"), ev);
+}
+
+// autorelease pool covering the manual event pump. nsevents and the appkit
+// objects created while dispatching them are autoreleased; without a pool
+// they would accumulate until thread exit
+static id g_pool = NULL;                 // one pool per poll round
+
+static void pool_ensure(void) {
+    if (g_pool) return;
+    id p = ((id (*)(id, SEL))objc_msgSend)(OBJC_CLS("NSAutoreleasePool"),
+                                           OBJC_SEL("alloc"));
+    g_pool = ((id (*)(id, SEL))objc_msgSend)(p, OBJC_SEL("init"));
+}
+
+static void pool_rotate(void) {
+    if (!g_pool) return;
+    MSG_void0(g_pool, OBJC_SEL("drain"));  // drain == release: empties and frees it
+    g_pool = NULL;
+    pool_ensure();                         // start the next round empty
+}
 
 // stores an event back into the shared queue so the right window can pick it up later
 static void save_event(id ev, id win) {
@@ -197,8 +241,10 @@ static bool translate_event(UiWindow* w, id ev, UiWinEvent* out) {
     loc = ((SinterNSPoint (*)(id, SEL))objc_msgSend)(
         ev, OBJC_SEL("locationInWindow"));
 
-    int px = (int)(loc.x + 0.5);                             // rounded x
-    int py = y_flip(w->h, loc.y);                            // flipped y
+    // cocoa points become ui/device pixels through the window's density
+    double s = (w->ui_scale > 0.0) ? w->ui_scale : 1.0;
+    int px = (int)(loc.x * s + 0.5);                         // rounded x
+    int py = y_flip(w->h, loc.y * s);                        // flipped y
 
     switch (type) {
         case NS_EV_LEFT_MOUSE_DOWN:
@@ -250,7 +296,7 @@ static bool translate_event(UiWindow* w, id ev, UiWinEvent* out) {
                 ev, OBJC_SEL("deltaY"));                     // line-count fallback
             double use = (dy != 0.0) ? (dy / 10.0) : d;      // prefer precise, scale down
             if (use == 0.0) use = (dy < 0) ? 1.0 : -1.0;     // sign-only events
-            out->scroll_dy = -use;                           // wheel up is negative in our convention
+            out->scroll_dy = -use * s;                       // wheel up is negative in our convention
             return true;
         }
 
@@ -319,12 +365,75 @@ static bool translate_event(UiWindow* w, id ev, UiWinEvent* out) {
     }
 }
 
+// true when the native event belongs to appkit rather than the ui translator:
+// presses over the system traffic lights, the window resize edge zones, and
+// command-key equivalents while the system menu bar is installed. those go
+// through nssapplication sendEvent: so appkit's own machinery runs them
+bool macos_event_system_owned(UiWindow* w, id ev) {
+    long type = ((long (*)(id, SEL))objc_msgSend)(ev, OBJC_SEL("type"));
+    unsigned long long flags = ((unsigned long long (*)(id, SEL))objc_msgSend)(
+        ev, OBJC_SEL("modifierFlags"));
+
+    // command-key equivalents drive user menus through AppKit.  With only the
+    // minimal app menu installed, still reserve Cmd+Q for the native Quit item
+    // while leaving other command shortcuts available to the Sinter event loop.
+    if (type == NS_EV_KEY_DOWN && (flags & NS_MOD_COMMAND)) {
+        if (macos_menubar_active()) return true;
+        unsigned short key = ((unsigned short (*)(id, SEL))objc_msgSend)(
+            ev, OBJC_SEL("keyCode"));
+        if (key == 12) return true;                           // kVK_ANSI_Q
+    }
+
+    // only mouse presses and releases are zoned; moves and drags always
+    // reach the ui (cursor tracking) and the resize loop consumes its own
+    if (type != NS_EV_LEFT_MOUSE_DOWN && type != NS_EV_LEFT_MOUSE_UP &&
+        type != NS_EV_RIGHT_MOUSE_DOWN && type != NS_EV_RIGHT_MOUSE_UP &&
+        type != NS_EV_OTHER_MOUSE_DOWN && type != NS_EV_OTHER_MOUSE_UP)
+        return false;
+
+    if (!w || !w->ns_view) return false;                     // nothing to test against
+    SinterNSPoint loc = ((SinterNSPoint (*)(id, SEL))objc_msgSend)(
+        ev, OBJC_SEL("locationInWindow"));                   // window coords, bottom-up, points
+    double lx = loc.x, ly = loc.y;
+
+    if (w->decorated) {
+        // decorated windows have a real system titlebar outside the content view
+        SinterNSRect vf = ev_msg_rect(w->ns_view, OBJC_SEL("frame"));
+        if (lx < vf.x || lx >= vf.x + vf.w || ly < vf.y || ly >= vf.y + vf.h)
+            return true;                                     // system chrome zone
+        return false;
+    }
+
+    if (w->is_popup) return false;                           // popups have no system chrome
+
+    // custom chrome: the system traffic-light buttons in the top-left corner
+    if (!w->traffic_valid) macos_traffic_cache(w);
+    for (int i = 0; i < 3; i++) {
+        SinterNSRect r = w->traffic[i];
+        if (r.w > 0.0 && r.h > 0.0 &&
+            lx >= r.x && lx < r.x + r.w && ly >= r.y && ly < r.y + r.h)
+            return true;                                     // over a traffic-light button
+    }
+
+    // resize zones: thin left/right/bottom strips plus the corner squares.
+    // the top strip between the corners stays ours (titlebar dragging)
+    SinterNSRect vf = ev_msg_rect(w->ns_view, OBJC_SEL("frame"));  // == window frame here
+    const double EDGE = 4.0;                                 // edge strip, points
+    const double CORN = 18.0;                                // corner square, points
+    bool near_l = lx < CORN,      near_r = lx > vf.w - CORN;
+    bool near_b = ly < CORN,      near_t = ly > vf.h - CORN;
+    bool corner = (near_l || near_r) && (near_b || near_t);
+    bool edge   = lx < EDGE || lx > vf.w - EDGE || ly < EDGE;  // left, right, bottom
+    return corner || edge;
+}
+
 // blocks until the server has input, or until the timeout expires
 bool ui_window_wait(UiWindow* w, int timeout_ms) {
     if (!w || !w->ns_window) return false;                   // null guard
     if (w->pending_set) return true;                         // event already queued
     if (has_saved_for(w->ns_window)) return true;            // saved events already pending
 
+    pool_ensure();                                           // autorelease coverage
     long start = (long)(CFAbsoluteTimeGetCurrent() * 1000.0);  // wall-clock start
     for (;;) {
         long elapsed = (long)(CFAbsoluteTimeGetCurrent() * 1000.0) - start;
@@ -332,20 +441,29 @@ bool ui_window_wait(UiWindow* w, int timeout_ms) {
         if (remain < 0) remain = 0;                          // clamp to zero
 
         id ev = dequeue_event((double)remain / 1000.0);      // block for the remainder
-        if (!ev) return false;                               // timeout with no event
+        if (!ev) {
+            pool_rotate();                                   // drain idle-round temporaries
+            return false;                                    // timeout with no event
+        }
 
         id ev_win = ((id (*)(id, SEL))objc_msgSend)(ev, OBJC_SEL("window"));  // target window
 
-        if (ev_win == w->ns_window || ev_win == nil) {
+        if (ev_win == w->ns_window) {
             save_event(ev, ev_win);                          // keep for our poll
-            if (ev_win == w->ns_window) return true;         // ours: ready to poll
-            // nil window: app-level event, keep waiting
+            pool_rotate();
+            return true;                                     // ours: ready to poll
+        } else if (ev_win == nil) {
+            // app-level event (menu bar press, activation): appkit owns it.
+            // this may enter menu tracking and block until the menu closes
+            app_send_event(ev);
         } else {
             save_event(ev, ev_win);                          // belongs to another window: stash
         }
 
         if (elapsed >= timeout_ms) {
-            return has_saved_for(w->ns_window) ? true : false;  // report saved or timed out
+            bool have = has_saved_for(w->ns_window);         // report saved or timed out
+            pool_rotate();
+            return have;
         }
     }
 }
@@ -356,6 +474,7 @@ bool ui_window_wait_until(UiWindow* w, double deadline) {
     if (w->pending_set) return true;                         // event already queued
     if (has_saved_for(w->ns_window)) return true;            // saved events already pending
 
+    pool_ensure();                                           // autorelease coverage
     double now = sinter_ui_monotonic_seconds();
     while (now < deadline) {
         double remaining = deadline - now;
@@ -363,8 +482,12 @@ bool ui_window_wait_until(UiWindow* w, double deadline) {
             id ev = dequeue_event(remaining - 0.0015);       // block for most of it
             if (ev) {
                 id ev_win = ((id (*)(id, SEL))objc_msgSend)(ev, OBJC_SEL("window"));
-                save_event(ev, ev_win);                      // stash for our poll
-                if (ev_win == w->ns_window) return true;     // ours: ready to poll
+                if (ev_win == nil) {
+                    app_send_event(ev);                      // app-level: appkit owns it
+                } else {
+                    save_event(ev, ev_win);                  // stash for our poll
+                    if (ev_win == w->ns_window) return true; // ours: ready to poll
+                }
             }
         } else {
             struct timespec ts = { 0, 200000 };              // ~200 us pacing step
@@ -382,6 +505,12 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
     out->kind = UW_EV_NONE;                                  // default to nothing
     if (!w) return false;                                    // null guard
 
+    pool_ensure();                                           // autorelease coverage
+
+    // surface system-driven frame changes (native resize edges, fullscreen,
+    // zoom button) as resize events before anything else
+    macos_poll_frame(w);
+
     if (w->pending_set) {                                    // a queued event wins
         *out = w->pending;
         w->pending_set  = false;
@@ -391,29 +520,40 @@ bool ui_window_poll(UiWindow* w, UiWinEvent* out) {
 
     // drain events for this window first
     id ev = NULL;
-    if (pop_saved_for(w->ns_window, &ev) && ev) {            // one of our saved events
-        bool r = translate_event(w, ev, out);
-        ((void (*)(id, SEL))objc_msgSend)(ev, OBJC_SEL("release"));  // drop our ref
-        if (r) return true;
+    while (pop_saved_for(w->ns_window, &ev) && ev) {         // our saved events
+        if (macos_event_system_owned(w, ev)) {
+            app_send_event(ev);                              // appkit handles it
+        } else if (translate_event(w, ev, out)) {
+            MSG_void0(ev, OBJC_SEL("release"));              // drop our ref
+            return true;                                     // translated for the ui
+        }
+        MSG_void0(ev, OBJC_SEL("release"));                  // drop our ref
+        // unmatched event types are just dropped
     }
 
     // then from the os queue
     for (int spin = 0; spin < 128; spin++) {                 // bounded drain
         id fresh = dequeue_event(0.0);                       // non-blocking
-        if (!fresh) return false;                            // queue empty
+        if (!fresh) break;                                   // queue empty
 
         id ev_win = ((id (*)(id, SEL))objc_msgSend)(fresh, OBJC_SEL("window"));  // target
 
         if (ev_win == w->ns_window) {                        // ours
-            bool r = translate_event(w, fresh, out);
-            if (r) return true;
+            if (macos_event_system_owned(w, fresh)) {
+                app_send_event(fresh);                       // appkit handles it
+            } else if (translate_event(w, fresh, out)) {
+                return true;                                 // translated for the ui
+            }
             // unmatched event types are just dropped
         } else if (ev_win == nil) {
-            // app-level events: drop for now
+            // app-level events (menu bar presses, activation): appkit owns them
+            app_send_event(fresh);
         } else {
             save_event(fresh, ev_win);                       // belongs to another window: stash
         }
     }
+
+    pool_rotate();                                           // drain the round's temporaries
     return false;                                            // nothing recognized this call
 }
 

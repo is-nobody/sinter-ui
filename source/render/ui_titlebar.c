@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __APPLE__
+#include "ui_window_macos.h"          // system traffic-light inset query
+#endif
+
 // draws the window title inside [region_left, region_right], truncating with "..." as needed
 static int draw_title_fitted(UiContext* ctx, int region_left, int region_right,
                              bool right_align, float baseline, float fs) {
@@ -60,7 +64,12 @@ static int draw_title_fitted(UiContext* ctx, int region_left, int region_right,
 // rect of titlebar button id (1 min, 2 max, 3 close); false without custom chrome
 bool ui_titlebar_button_rect(UiContext* ctx, int id,
                              int* out_x, int* out_y, int* out_w, int* out_h) {
-    if (!ctx->custom_chrome || id < 1 || id > 3) return false;   // nothing to hit
+#ifdef __APPLE__
+    (void)ctx; (void)id;                                        // system traffic lights
+    (void)out_x; (void)out_y; (void)out_w; (void)out_h;         // replace ours on macos
+    return false;
+#endif
+    if (!ui_titlebar_visible(ctx) || id < 1 || id > 3) return false;   // nothing to hit
     int w = ctx->win_w;
     int h = UI_ZPX(UI_TITLEBAR_H);
     if (w <= 0 || h <= 0) return false;                          // degenerate surface
@@ -82,6 +91,10 @@ bool ui_titlebar_button_rect(UiContext* ctx, int id,
     *out_h = sz;
     return true;
 }
+
+// macos draws the system traffic lights instead of custom buttons, so the
+// whole custom-button painting path below is compiled out there
+#ifndef __APPLE__
 
 // blends two 0xAARRGGBB colors; t = 0 gives a, t = 1 gives b; result is opaque
 static uint32_t tb_mix(uint32_t a, uint32_t b, float t) {
@@ -165,9 +178,15 @@ static void paint_tb_button_pressed(UiContext* ctx, int id, int bx, int by, int 
     ui_layer_draw(tb_press_px, 0, bx, by, sz, sz, (float)UI_ZPX(6), cx, cy, s, 0.0f, 1.0f);
 }
 
+#endif  // !__APPLE__ custom-button painting path
+
 // true while a titlebar button's hover fade or press dip is still easing
 bool ui_titlebar_animating(UiContext* ctx) {
-    if (!ctx->custom_chrome) return false;
+#ifdef __APPLE__
+    (void)ctx;                                                  // no custom buttons on macos
+    return false;
+#endif
+    if (!ui_titlebar_visible(ctx)) return false;
     for (int i = 0; i < 3; i++)
         if (ctx->tb_hover[i].v != ctx->tb_hover[i].to ||
             ctx->tb_press[i].v != ctx->tb_press[i].to) return true;
@@ -187,10 +206,16 @@ void ui_titlebar_tick(UiContext* ctx) {
     ctx->redraw_needed = true;
 }
 
+// The custom titlebar is absent in fullscreen: AppKit hides its traffic lights,
+// so the content area must reclaim the entire top strip as well.
+bool ui_titlebar_visible(UiContext* ctx) {
+    return ctx && ctx->custom_chrome &&
+           !(ctx->window && ui_window_is_fullscreen(ctx->window));
+}
+
 // paints the custom titlebar across the top of the framebuffer
 void ui_render_titlebar(UiContext* ctx) {
-    double now = sinter_ui_monotonic_seconds();          // hover fades run on the wall clock
-    if (!ctx->custom_chrome) return;                     // feature disabled
+    if (!ui_titlebar_visible(ctx)) return;              // disabled or fullscreen
 
     int w = ctx->win_w;
     int h = UI_ZPX(UI_TITLEBAR_H);
@@ -199,7 +224,10 @@ void ui_render_titlebar(UiContext* ctx) {
     ui_painter_fill_rect(0, 0, w, h - 1, UI_C_TB_BG);    // titlebar background
     ui_painter_fill_rect(0, h - 1, w, 1, UI_C_BORDER);   // hairline underneath
 
+#ifndef __APPLE__
     // three floating 28x28 buttons pinned to the right with a small gap
+    // (macos: the system traffic lights replace them, see below)
+    double now = sinter_ui_monotonic_seconds();          // hover fades run on the wall clock
     const int sz  = UI_ZPX(UI_TB_BTN_SZ);
     const int gap = UI_ZPX(UI_TB_BTN_GAP);
     const int pr  = UI_ZPX(UI_TB_BTN_PAD);
@@ -233,13 +261,29 @@ void ui_render_titlebar(UiContext* ctx) {
             paint_tb_button(ctx, id, bx, by, sz, bx + sz / 2, by + sz / 2, fg, bg);
         }
     }
+#endif
 
     // window title placement
-    const int left_pad  = 14;                         // gap from the window edge
     const int right_pad = 10;                         // gap before the minimize button
     float fs   = UI_ZFS(UI_FS_BODY);
-    float base = (h + fs * 0.7f) * 0.5f;
+    float base = (h + fs * 0.7f) * 0.5f;              // default: centered in the strip
 
+#ifdef __APPLE__
+    // the system traffic lights sit in the top-left corner: start the title
+    // right after them (the inset already measures from the window edge) and
+    // ride the same line vertically, like a native macos titlebar
+    int left_pad = (ctx->window ? ui_window_macos_titlebar_left_inset(ctx->window)
+                                : UI_ZPX(14));
+    // The title uses the shared 35px strip centerline.  The native traffic
+    // lights keep their own AppKit position; the left inset above remains tied
+    // to the actual right edge of those three buttons.
+
+    int region_left  = left_pad;
+    int region_right = w - right_pad;
+    draw_title_fitted(ctx, region_left, region_right, false, base, fs);      // left-aligned
+    ctx->title_end_x = 0;                          // no in-window menubar on macos
+#else
+    int left_pad  = 14;                               // gap from the window edge
     if (ctx->menubar) {
         int region_right = bx1 - right_pad;           // right edge of the title area
         int region_left  = left_pad + ui_menubar_preferred_width(ctx)
@@ -255,4 +299,5 @@ void ui_render_titlebar(UiContext* ctx) {
         draw_title_fitted(ctx, region_left, region_right, false, base, fs);  // left-aligned
         ctx->title_end_x = 0;                          // unused without a menubar
     }
+#endif
 }

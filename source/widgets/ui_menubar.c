@@ -13,6 +13,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __APPLE__
+#include "ui_window_macos.h"          // system menu bar bridge entry points
+#endif
+
 // one top-level menu in the bar
 typedef struct {
     char*       label;                        // heap-owned caption
@@ -156,6 +160,10 @@ void ui_menubar_set(UiContext* ctx, Value descr) {
     ctx->geometry_dirty = true;                                 // tree area shrank
     ctx->redraw_needed  = true;                                 // schedule a repaint
     ctx->full_repaint   = true;                                 // no prior pixels for the bar
+
+#ifdef __APPLE__
+    macos_menubar_sync(ctx);                                    // mirror into the system menu bar
+#endif
 }
 
 // release every owned allocation of one top-level menu
@@ -170,6 +178,9 @@ static void menutop_free(UiMenuTop* m) {
 void ui_menubar_free(UiContext* ctx) {
     UiMenuBar* mb = ctx->menubar;
     if (!mb) return;                                            // nothing to free
+#ifdef __APPLE__
+    macos_menubar_clear(ctx);                                   // the system menus go away too
+#endif
     for (int i = 0; i < mb->menu_count; i++) menutop_free(&mb->menus[i]);
     free(mb->menus);
     for (int i = 0; i < PANEL_SLOTS; i++) {
@@ -183,6 +194,32 @@ void ui_menubar_free(UiContext* ctx) {
     ctx->menubar = NULL;                                        // clear the context slot
 }
 
+// descriptor introspection for the native menu bar bridge (macos):
+// reads of the parsed top-level entries without exposing the private struct
+
+// number of top-level menus in the installed bar
+int ui_menubar_top_count(UiContext* ctx) {
+    return ctx->menubar ? ctx->menubar->menu_count : 0;
+}
+
+// caption of top-level menu i, or null
+const char* ui_menubar_top_label(UiContext* ctx, int i) {
+    if (!ctx->menubar || i < 0 || i >= ctx->menubar->menu_count) return NULL;
+    return ctx->menubar->menus[i].label;
+}
+
+// item array of top-level menu i, or null
+const UiMenuItem* ui_menubar_top_items(UiContext* ctx, int i) {
+    if (!ctx->menubar || i < 0 || i >= ctx->menubar->menu_count) return NULL;
+    return ctx->menubar->menus[i].items;
+}
+
+// number of items in top-level menu i
+int ui_menubar_top_item_count(UiContext* ctx, int i) {
+    if (!ctx->menubar || i < 0 || i >= ctx->menubar->menu_count) return 0;
+    return ctx->menubar->menus[i].item_count;
+}
+
 // height reserved for the bar; zero, the bar lives in the titlebar now
 int ui_menubar_height(UiContext* ctx) {
     (void)ctx;
@@ -191,6 +228,10 @@ int ui_menubar_height(UiContext* ctx) {
 
 // total horizontal space the bar would like, for reserving room in the titlebar
 int ui_menubar_preferred_width(UiContext* ctx) {
+#ifdef __APPLE__
+    (void)ctx;                                                  // bar lives in the system menu bar
+    return 0;                                                   // no in-window space is reserved
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb || mb->menu_count == 0) return 0;
     int total = 0;
@@ -204,6 +245,10 @@ int ui_menubar_preferred_width(UiContext* ctx) {
 
 // true while a dropdown is expanded
 bool ui_menubar_has_open(UiContext* ctx) {
+#ifdef __APPLE__
+    (void)ctx;                                                  // no in-window bar on macos
+    return false;
+#endif
     return ctx->menubar && ctx->menubar->open_menu >= 0;
 }
 
@@ -365,6 +410,10 @@ static int measure_overflow_panel(UiContext* ctx, UiMenuBar* mb,
 
 // ease every label toward what the pointer is asking for
 void ui_menubar_tick(UiContext* ctx, double now) {
+#ifdef __APPLE__
+    (void)ctx; (void)now;                                       // no in-window bar on macos
+    return;
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb) return;
     bool moved = false;
@@ -383,6 +432,10 @@ void ui_menubar_tick(UiContext* ctx, double now) {
 }
 
 bool ui_menubar_animating(UiContext* ctx) {
+#ifdef __APPLE__
+    (void)ctx;                                                  // no in-window bar on macos
+    return false;
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb) return false;
     for (int c = 0; c < CHIP_SLOTS; c++)
@@ -398,6 +451,10 @@ bool ui_menubar_animating(UiContext* ctx) {
 
 // open panels also need whole-window frames, including the one that closes them
 bool ui_menubar_busy(UiContext* ctx) {
+#ifdef __APPLE__
+    (void)ctx;                                                  // no in-window bar on macos
+    return false;
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb) return false;
     for (int i = 0; i < PANEL_SLOTS; i++)
@@ -559,6 +616,10 @@ static void draw_menus(UiContext* ctx, UiMenuBar* mb) {
 
 // paint the menu bar inside the titlebar and any open dropdowns below it
 void ui_menubar_render(UiContext* ctx) {
+#ifdef __APPLE__
+    (void)ctx;                                                  // rendered by the system menu bar
+    return;                                                     // nothing is drawn in-window
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb) return;                                            // nothing to draw
 
@@ -596,6 +657,10 @@ static void mb_hover_overlay(UiContext* ctx, int old_hover, int new_hover) {
 
 // handle a pointer move; returns true when the bar or an open dropdown absorbed it
 bool ui_menubar_handle_mousemove(UiContext* ctx, int x, int y) {
+#ifdef __APPLE__
+    (void)ctx; (void)x; (void)y;                                // no in-window bar on macos
+    return false;
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb) return false;
 
@@ -666,6 +731,10 @@ bool ui_menubar_handle_mousemove(UiContext* ctx, int x, int y) {
 
 // handle a pointer press; returns true when the bar consumed the click
 bool ui_menubar_handle_mousedown(UiContext* ctx, int x, int y) {
+#ifdef __APPLE__
+    (void)ctx; (void)x; (void)y;                                // no in-window bar on macos
+    return false;
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb) return false;
 
@@ -765,6 +834,10 @@ bool ui_menubar_handle_mousedown(UiContext* ctx, int x, int y) {
 
 // the button came up: let a dipped label spring back
 void ui_menubar_handle_mouseup(UiContext* ctx) {
+#ifdef __APPLE__
+    (void)ctx;                                                  // no in-window bar on macos
+    return;
+#endif
     if (!ctx->menubar || ctx->menubar->held == MENU_NONE) return;
     ctx->menubar->held = MENU_NONE;
     ctx->redraw_needed = true;
@@ -773,6 +846,10 @@ void ui_menubar_handle_mouseup(UiContext* ctx) {
 // host integration: rects of the open dropdown plus its open submenu chain.
 // the first rect is the top-level dropdown; returns how many were written.
 int ui_menubar_open_rects(UiContext* ctx, int (*out)[4], int max) {
+#ifdef __APPLE__
+    (void)ctx; (void)out; (void)max;                            // no in-window bar on macos
+    return 0;
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb || max <= 0) return 0;
 
@@ -805,6 +882,10 @@ int ui_menubar_open_rects(UiContext* ctx, int (*out)[4], int max) {
 
 // handle escape while a dropdown is open
 bool ui_menubar_handle_escape(UiContext* ctx) {
+#ifdef __APPLE__
+    (void)ctx;                                                  // no in-window bar on macos
+    return false;
+#endif
     UiMenuBar* mb = ctx->menubar;
     if (!mb || mb->open_menu < 0) return false;                 // nothing to close
     mb->open_menu = -1;

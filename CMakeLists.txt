@@ -40,6 +40,7 @@ elseif(APPLE)
     list(APPEND SINTERUI_WINDOW_SOURCES
         source/platform/macos/ui_window_macos.c
         source/platform/macos/ui_window_macos_event.c
+        source/platform/macos/ui_window_macos_menu.c
         source/platform/macos/ui_window_macos_clipboard.c
         source/platform/macos/ui_window_macos_filedialog.c)
     list(APPEND SINTERUI_PLATFORM_LIBS

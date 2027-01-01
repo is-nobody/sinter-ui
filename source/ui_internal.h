@@ -998,6 +998,13 @@ void ui_menubar_tick(UiContext* ctx, double now);
 bool ui_menubar_animating(UiContext* ctx);
 bool ui_menubar_busy(UiContext* ctx);
 
+// descriptor introspection for the native menu bar bridge (macos reads the
+// parsed top-level entries without needing the private menubar struct)
+int          ui_menubar_top_count(UiContext* ctx);
+const char*  ui_menubar_top_label(UiContext* ctx, int i);
+const struct UiMenuItem* ui_menubar_top_items(UiContext* ctx, int i);
+int          ui_menubar_top_item_count(UiContext* ctx, int i);
+
 // opens a context menu from a descriptor at (px, py)
 void ui_context_menu_set(UiContext* ctx, Value items_descr, int px, int py);
 

@@ -15,7 +15,7 @@
 
 // hit test for titlebar buttons: 0 none, 1 min, 2 max, 3 close
 static int titlebar_button_at(UiContext* ctx, int x, int y) {
-    if (!ctx->custom_chrome) return 0;
+    if (!ui_titlebar_visible(ctx)) return 0;
     if (y < 0 || y >= UI_ZPX(UI_TITLEBAR_H)) return 0;
 
     const int sz  = UI_ZPX(UI_TB_BTN_SZ);
@@ -37,7 +37,7 @@ static int titlebar_button_at(UiContext* ctx, int x, int y) {
 
 // true when (x, y) is inside the draggable portion of the titlebar
 static bool titlebar_is_drag(UiContext* ctx, int x, int y) {
-    if (!ctx->custom_chrome) return false;
+    if (!ui_titlebar_visible(ctx)) return false;
     if (y < 0 || y >= UI_ZPX(UI_TITLEBAR_H)) return false;
     if (titlebar_button_at(ctx, x, y) != 0) return false;
     if (y < UI_ZPX(UI_TB_RESIZE) && (x < UI_ZPX(UI_TB_RESIZE) || x >= ctx->win_w - UI_ZPX(UI_TB_RESIZE)))
@@ -47,9 +47,14 @@ static bool titlebar_is_drag(UiContext* ctx, int x, int y) {
 
 // returns the resize edge name at (x, y), or null
 static const char* titlebar_resize_edge(UiContext* ctx, int x, int y) {
-    if (!ctx->custom_chrome) return NULL;
+    if (!ui_titlebar_visible(ctx)) return NULL;
     if (ctx->window && ui_window_is_fullscreen(ctx->window))
         return NULL;                                          // no resize edges in fullscreen
+#ifdef __APPLE__
+    (void)x; (void)y;
+    return NULL;            // macos: resize is owned by the system edges (native
+                            // traffic-light style window); the whole strip drags
+#endif
     int w = ctx->win_w, h = ctx->win_h;
     bool left   = x < UI_ZPX(UI_TB_RESIZE);
     bool right  = x >= w - UI_ZPX(UI_TB_RESIZE);
@@ -168,7 +173,7 @@ void handle_win_event(UiContext* ctx, const UiWinEvent* e) {
 
             // resize edges and window buttons live on the window frame
             const char* edge = NULL;
-            if (ctx->custom_chrome) {
+            if (ui_titlebar_visible(ctx)) {
                 edge = titlebar_resize_edge(ctx, e->x, e->y);
                 int hot = titlebar_button_at(ctx, e->x, e->y);
                 if (hot != ctx->tb_hot) {                     // button hover switched

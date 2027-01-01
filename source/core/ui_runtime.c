@@ -12,6 +12,9 @@
 #include "ui_window.h"
 #include "ui_text.h"
 #include "ui_metrics.h"
+#ifdef __APPLE__
+#include "ui_window_macos.h"             // native application-menu title sync
+#endif
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -272,7 +275,7 @@ void rebuild_and_draw(UiContext* ctx) {
         ctx->descr_hash_valid = true;
     }
 
-    int top       = ctx->custom_chrome ? UI_ZPX(UI_TITLEBAR_H) : 0;       // titlebar reserved at the top
+    int top       = ui_titlebar_visible(ctx) ? UI_ZPX(UI_TITLEBAR_H) : 0;       // titlebar reserved at the top
     int mb_h      = ui_menubar_height(ctx);                       // menu bar reserved below it
     int content_t = top + mb_h;                                   // top edge of the widget tree
 
@@ -430,7 +433,7 @@ void redraw_only(UiContext* ctx) {
     ctx->pace_work_t0 = 0.0;                                   // consumed, never reused
     ctx->overlay_damage_count = 0;                                // full repaint covers them all
 
-    int top       = ctx->custom_chrome ? UI_ZPX(UI_TITLEBAR_H) : 0;       // titlebar reserved at the top
+    int top       = ui_titlebar_visible(ctx) ? UI_ZPX(UI_TITLEBAR_H) : 0;       // titlebar reserved at the top
     int mb_h      = ui_menubar_height(ctx);                       // menu bar reserved below it
     int content_t = top + mb_h;                                   // top edge of the widget tree
 
@@ -620,14 +623,17 @@ Value sinter_ui_impl_init(UiContext* ctx, int argc, Value* argv) {
     ctx->window = ui_window_create(w, h, use_title, !chrome);     // create the host window
     free(title);                                                  // release the temp title
     if (!ctx->window) return MAKE_BOOL(false);                    // creation failed
-    ctx->win_w = w;                                               // cache window size
-    ctx->win_h = h;
+    ctx->win_w = ui_window_width(ctx->window);                    // pixel size (backing-scaled on macos)
+    ctx->win_h = ui_window_height(ctx->window);
     ctx->pixels = ui_window_pixels(ctx->window);                  // cache pixel buffer
 
     ctx->redraw_needed = true;                                    // force first paint
     ctx->full_repaint  = true;                                    // first frame is undefined
     ui_window_set_min_size(ctx->window, min_w, min_h);            // enforce a floor on resize
     ui_window_set_paint_callback(ctx->window, ui_window_paint_cb, ctx);  // install paint hook
+#ifdef __APPLE__
+    macos_menubar_sync(ctx);                                  // publish the ui.init title as the app name
+#endif
 
     return MAKE_BOOL(true);                                       // success
 }
@@ -775,6 +781,9 @@ Value sinter_ui_impl_set_title(UiContext* ctx, int argc, Value* argv) {
         ui_window_set_title(ctx->window, s);
         strncpy(ctx->title, s, sizeof(ctx->title) - 1);           // mirror for the custom titlebar
         ctx->title[sizeof(ctx->title) - 1] = 0;
+#ifdef __APPLE__
+        macos_menubar_sync(ctx);                              // keep the macOS app menu name in sync
+#endif
         if (ctx->custom_chrome)                                   // titlebar text and menubar room change
             ui_overlay_damage_add(ctx, 0, 0, ctx->win_w, UI_ZPX(UI_TITLEBAR_H));
         ctx->redraw_needed = true;                                // schedule a repaint

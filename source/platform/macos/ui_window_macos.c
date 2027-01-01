@@ -6,6 +6,7 @@
 #ifdef __APPLE__
 
 #include "ui_window_macos.h"
+#include "ui_internal.h"                      // uicontext for the backing-scale path
 #include "ui_metrics.h"                       // present stopwatch, no-op in release
 #include "sinter_ui_value.h"                    // monotonic clock for the pacing domain
 #include <stdlib.h>
@@ -69,6 +70,48 @@ typedef void (*SetSizeFn)(id, SEL, SinterNSRect);
 // dispatch a setter that takes an nssize struct
 #define MSG_set_size(r, s, sz) ((SetSizeFn)objc_msgSend)((id)(r), (SEL)(s), (SinterNSRect)(sz))
 
+// msgSend cast for double f()
+#define MSG_double0(r, s)         ((double   (*)(id, SEL))objc_msgSend)((id)(r), (SEL)(s))
+
+// msgSend cast for unsigned long f() (NSWindow styleMask)
+#define MSG_ulong0(r, s)          ((unsigned long (*)(id, SEL))objc_msgSend)((id)(r), (SEL)(s))
+
+// msgSend cast for id f(nsuinteger)
+#define MSG_id_ul(r, s, a)        ((id       (*)(id, SEL, unsigned long))objc_msgSend)((id)(r), (SEL)(s), (unsigned long)(a))
+
+// msgSend cast for id f(id, selector) — initWithTitle:action:keyEquivalent:
+#define MSG_id_item(r, s, t, a, k) \
+    ((id      (*)(id, SEL, id, SEL, id))objc_msgSend)((id)(r), (SEL)(s), (id)(t), (SEL)(a), (id)(k))
+
+// msgSend cast for id f(id, selector, id) — initWithTitle:
+#define MSG_id_id(r, s, a)        ((id      (*)(id, SEL, id))objc_msgSend)((id)(r), (SEL)(s), (id)(a))
+
+// msgSend cast for void f(nsuinteger)
+#define MSG_void_ul(r, s, a)      ((void    (*)(id, SEL, unsigned long))objc_msgSend)((id)(r), (SEL)(s), (unsigned long)(a))
+
+// fetch an nsrect-shaped property honoring the platform abi (stret on x86_64)
+static SinterNSRect msg_rect(id r, SEL s) {
+#if defined(__x86_64__) && !defined(__arm64__)
+    SinterNSRect out;
+    ((void (*)(SinterNSRect*, id, SEL))objc_msgSend_stret)(&out, (id)r, (SEL)s);
+    return out;
+#else
+    return ((SinterNSRect (*)(id, SEL))objc_msgSend)(r, s);
+#endif
+}
+
+// dispatch a convertRect:toView:/fromView: shaped call (rect in, rect out)
+static SinterNSRect msg_rect_rect_id(id r, SEL s, SinterNSRect rect, id v) {
+#if defined(__x86_64__) && !defined(__arm64__)
+    SinterNSRect out;
+    typedef void (*Fn)(SinterNSRect*, id, SEL, SinterNSRect, id);
+    ((Fn)objc_msgSend_stret)(&out, (id)r, (SEL)s, (SinterNSRect)rect, (id)v);
+    return out;
+#else
+    return ((SinterNSRect (*)(id, SEL, SinterNSRect, id))objc_msgSend)(r, s, rect, v);
+#endif
+}
+
 // setter taking an nspoint-shaped struct by value
 typedef void (*SetPointFn)(id, SEL, SinterNSRect);
 
@@ -89,6 +132,16 @@ static int   g_app_inited   = 0;
 #define NS_WIN_STYLE_CLOSABLE        (1u << 1)
 #define NS_WIN_STYLE_MINIATURIZABLE  (1u << 2)
 #define NS_WIN_STYLE_RESIZABLE       (1u << 3)
+#define NS_WIN_STYLE_FULL_SIZE       (1u << 15) // NSWindowStyleMaskFullSizeContentView
+#define NS_WIN_STYLE_FULLSCREEN      (1u << 14) // NSWindowStyleMaskFullScreen
+
+// nswindow.titleVisibility value meaning "no title text"
+#define NS_WIN_TITLE_HIDDEN          1
+
+// nswindowbutton tag values, used with standardWindowButton:
+#define NS_WIN_BTN_CLOSE             0
+#define NS_WIN_BTN_MINI              1
+#define NS_WIN_BTN_ZOOM              2
 
 // nsbackingstorebuffered
 #define NS_BACKING_BUFFERED          2
@@ -136,9 +189,39 @@ static BOOL sinter_delegate_should_close(id self, SEL _cmd, id sender) {
     return NO;                                               // let the library decide when to destroy
 }
 
-// no-op resize notification; resize is detected by polling the frame
+// appkit fires this synchronously during live resizes (native resize edges,
+// fullscreen animation, zoom). the pump is blocked inside appkit's own event
+// loop then, so this is the only place live resize feedback can come from
 static void sinter_delegate_did_resize(id self, SEL _cmd, id notif) {
-    (void)self; (void)_cmd; (void)notif;                     // unused arguments
+    (void)_cmd; (void)notif;                                 // unused arguments
+    UiWindow* w = (UiWindow*)objc_getAssociatedObject(self, &kUiWindowKey);  // owning window
+    if (!w) return;                                          // detached delegate
+
+    macos_poll_frame(w);                                     // refresh buffer + queue resize
+
+    // repaint straight into the new buffer so the ui tracks the drag live;
+    // the queued UW_EV_RESIZE reaches the host afterwards, debounced as usual
+    if (w->pixels && w->paint_cb) w->paint_cb(w->paint_user, w->w, w->h);
+}
+
+// the window moved between displays or the display's scale changed: adopt the
+// new device pixel density and let the ui re-render at it
+static void sinter_delegate_backing_changed(id self, SEL _cmd, id notif) {
+    (void)_cmd; (void)notif;                                 // unused arguments
+    UiWindow* w = (UiWindow*)objc_getAssociatedObject(self, &kUiWindowKey);  // owning window
+    if (!w) return;                                          // detached delegate
+
+    float zoom_before = ui_zoom_scale;                       // detect an actual change
+    macos_apply_backing_scale(w);                            // buffer + layer + zoom
+
+    if (ui_zoom_scale != zoom_before && w->paint_user) {     // density really moved
+        UiContext* ctx = (UiContext*)w->paint_user;          // the host context
+        ctx->descr_hash_valid = false;                       // metrics changed: rebuild
+        ctx->geometry_dirty   = true;
+        ctx->full_repaint     = true;
+        ctx->redraw_needed    = true;
+    }
+    if (w->paint_cb) w->paint_cb(w->paint_user, w->w, w->h); // repaint at the new scale
 }
 
 // build the three runtime classes; safe to call repeatedly
@@ -172,6 +255,8 @@ static void macos_setup_classes(void) {
                         (IMP)sinter_delegate_should_close, "B@:@");  // close handshake
         class_addMethod(g_delegate_cls, OBJC_SEL("windowDidResize:"),
                         (IMP)sinter_delegate_did_resize, "v@:@");    // no-op resize notification
+        class_addMethod(g_delegate_cls, OBJC_SEL("windowDidChangeBackingProperties:"),
+                        (IMP)sinter_delegate_backing_changed, "v@:@");  // dpi change
         objc_registerClassPair(g_delegate_cls);
     }
 }
@@ -184,6 +269,24 @@ Class macos_sinter_view_class(void)     { macos_setup_classes(); return g_view_c
 
 // return the sinteruiwindowdelegate runtime class, building it on first use
 Class macos_sinter_delegate_class(void) { macos_setup_classes(); return g_delegate_cls; }
+
+// Set the process name before NSApplication is created.  AppKit uses the
+// process/bundle name as the fallback application-menu label for an
+// unbundled executable; changing it after sharedApplication/finishLaunching
+// is too late on some macOS releases.  Guard the selector for SDK/runtime
+// versions that do not expose this older Foundation method.
+static void macos_set_process_name(const char* name) {
+    if (!name || !name[0]) return;
+    id procinfo = MSG_id0(OBJC_CLS("NSProcessInfo"), OBJC_SEL("processInfo"));
+    SEL setter = OBJC_SEL("setProcessName:");
+    BOOL supported = procinfo && ((BOOL (*)(id, SEL, SEL))objc_msgSend)(
+        procinfo, OBJC_SEL("respondsToSelector:"), setter);
+    if (!supported) return;
+    id value = macos_nsstring_from_utf8(name);
+    if (!value) return;
+    MSG_void1(procinfo, setter, value);
+    MSG_void0(value, OBJC_SEL("release"));
+}
 
 // initialise the shared nsapplication and set its activation policy
 int macos_init_app(void) {
@@ -235,33 +338,214 @@ static void free_pixels(UiWindow* w) {
     w->pixels = NULL;
 }
 
+// adopt the window's current backing scale factor as the device pixel density.
+// called on window creation (the screen is known once the window is ordered
+// front) and from windowDidChangeBackingProperties: when it changes later
+void macos_apply_backing_scale(UiWindow* w) {
+    if (!w || !w->ns_window) return;                         // null guard
+
+    double s = MSG_double0(w->ns_window, OBJC_SEL("backingScaleFactor"));  // device px / point
+    if (s <= 0.0) s = 1.0;                                   // sanity fallback
+    w->ui_scale      = s;
+    w->backing_scale = s;                                    // legacy mirror
+    w->traffic_valid = false;                                // button frames may reflow
+
+    if (w->ns_layer)
+        MSG_void_d(w->ns_layer, OBJC_SEL("setContentsScale:"), s);  // 1 buffer px per device px
+
+    ui_zoom_set_backing((float)s);                           // ui metrics follow the density
+
+    int pw = (int)((double)w->point_w * s + 0.5);            // pixel dimensions for this density
+    int ph = (int)((double)w->point_h * s + 0.5);
+    if (pw <= 0) pw = 1;
+    if (ph <= 0) ph = 1;
+    if (pw == w->w && ph == w->h && w->pixels) return;       // buffer already correct
+
+    free_pixels(w);                                          // rebuild at the new density
+    w->w = pw;
+    w->h = ph;
+    if (!alloc_pixels(w, pw, ph)) return;                    // oom: painter sees a null buffer
+    if (w->paint_cb) w->paint_cb(w->paint_user, w->w, w->h); // host repaints (no-op before init)
+}
+
+// cache the three standard traffic-light button frames. two coordinate sets
+// are kept: window coordinates (comparable with locationInWindow, used by the
+// event hit-testing) and the button-row vertical center in content-view
+// coordinates converted to top-down ui pixels (the exact coordinate system
+// the framebuffer painter uses, used to anchor the title to the button row).
+// the cache is only published when appkit has actually laid the buttons out:
+// querying right after orderFront can return zero frames, and caching those
+// would poison every later use; callers simply retry on the next query
+void macos_traffic_cache(UiWindow* w) {
+    if (!w || !w->ns_window || !w->ns_view) return;          // null guard
+    const int tags[3] = { NS_WIN_BTN_CLOSE, NS_WIN_BTN_MINI, NS_WIN_BTN_ZOOM };
+    bool was_valid = w->traffic_valid;                       // transition detection
+    double maxx = 0.0;
+    double center_win = -1.0;                                // row center, window coords
+    double center_view = -1.0;                               // row center, content-view coords
+    bool laid_out = true;
+    for (int i = 0; i < 3; i++) {
+        id btn = ((id (*)(id, SEL, NSInteger))objc_msgSend)(
+            w->ns_window, OBJC_SEL("standardWindowButton:"), (NSInteger)tags[i]);
+        if (!btn) continue;                                  // style without that button
+        SinterNSRect bounds = msg_rect(btn, OBJC_SEL("bounds"));       // button-local rect
+        SinterNSRect inwin  = msg_rect_rect_id(btn, OBJC_SEL("convertRect:toView:"),
+                                               bounds, (id)nil);        // window coords
+        SinterNSRect inview = msg_rect_rect_id(btn, OBJC_SEL("convertRect:toView:"),
+                                               bounds, w->ns_view);     // content coords
+        if (inwin.w <= 0.0 || inwin.h <= 0.0) {              // not laid out yet
+            laid_out = false;
+            break;
+        }
+        w->traffic[i] = inwin;
+        if (inwin.x + inwin.w > maxx) maxx = inwin.x + inwin.w;
+        if (center_win < 0.0) {
+            center_win  = inwin.y  + inwin.h * 0.5;          // all buttons share the row
+            center_view = inview.y + inview.h * 0.5;
+        }
+    }
+    if (!laid_out || maxx <= 0.0) {                          // keep the old answer invalid:
+        w->traffic_valid   = false;                          // the next query retries
+        w->traffic_max_x   = 0.0;
+        w->traffic_center_y = 0;
+        return;
+    }
+    w->traffic_max_x = maxx;
+    w->traffic_valid = true;
+
+    // flip the content-view center to top-down ui pixels: the painter's origin
+    // is the content view's top-left, one buffer pixel per device pixel
+    double s = w->ui_scale > 0.0 ? w->ui_scale : 1.0;
+    SinterNSRect vf = msg_rect(w->ns_view, OBJC_SEL("frame"));         // view size, points
+    w->traffic_center_y = (center_view >= 0.0)
+        ? (int)((vf.h - center_view) * s + 0.5) : 0;
+
+    // the titlebar title's position follows the buttons: when the frames land
+    // for the first time (or move), repaint so the title sits on their line
+    if (!was_valid && w->paint_cb && w->paint_user)
+        w->paint_cb(w->paint_user, w->w, w->h);
+}
+
+// left inset, in ui pixels, taken by the system traffic lights at the top-left
+// of a custom-chrome window; the titlebar renderer starts the title after it
+int ui_window_macos_titlebar_left_inset(UiWindow* w) {
+    if (!w || w->is_popup || w->decorated) return 0;         // only custom-chrome windows
+    if (!w->traffic_valid) macos_traffic_cache(w);           // fill the cache on first use
+    if (w->traffic_max_x <= 0.0)
+        return UI_ZPX(56);                                   // buttons not laid out yet: safe minimum
+    int inset = (int)(w->traffic_max_x * w->ui_scale + 0.5); // right edge in device pixels
+    inset += UI_ZPX(8);                                      // small gap right after the buttons
+    if (inset < UI_ZPX(56)) inset = UI_ZPX(56);              // never tighter than the strip
+    return inset;
+}
+
+// baseline (ui px) that vertically centers the window title on the system
+// traffic-light row, so the title sits on the same line as the buttons
+bool ui_window_macos_titlebar_title_base(UiWindow* w, float fs, float* out_base) {
+    if (!w || w->is_popup || w->decorated) return false;     // only custom-chrome windows
+    if (!w->traffic_valid) macos_traffic_cache(w);           // fill the cache on first use
+    if (!w->traffic_valid || w->traffic_center_y <= 0) return false;  // lights unavailable
+    if (w->traffic_center_y >= w->h) return false;           // offscreen: nonsense answer
+    // glyph caps span fs*0.7 above the baseline; center that span on the row
+    float base = (float)w->traffic_center_y + fs * 0.35f;
+    if (base < fs * 0.8f) return false;                      // would clip: fall back
+    *out_base = base;
+    return true;
+}
+
+// detect system-driven frame changes (native resize edges, fullscreen, zoom)
+// and surface them as a pending resize event for the ui
+void macos_poll_frame(UiWindow* w) {
+    if (!w || !w->ns_view || !w->ns_window) return;          // null guard
+
+    // Read AppKit state instead of guessing from the toggle request: fullscreen
+    // can also be entered with the native green traffic-light button.
+    unsigned long style = MSG_ulong0(w->ns_window, OBJC_SEL("styleMask"));
+    w->fullscreen = (style & NS_WIN_STYLE_FULLSCREEN) != 0;
+
+    SinterNSRect vf = msg_rect(w->ns_view, OBJC_SEL("frame"));  // content area, points
+    double s = w->ui_scale > 0.0 ? w->ui_scale : 1.0;        // device pixels per point
+    int pw = (int)(vf.w * s + 0.5);                          // pixel dimensions now
+    int ph = (int)(vf.h * s + 0.5);
+    if (pw <= 0 || ph <= 0) return;                          // degenerate during transitions
+    if (pw == w->w && ph == w->h) return;                    // unchanged
+
+    // grow the backing storage when the new size exceeds the pitch
+    if (pw > w->buf_w || ph > w->buf_h || !w->pixels) {
+        int cap_w = pw * 3 / 2; if (cap_w < pw + 64) cap_w = pw + 64;
+        int cap_h = ph * 3 / 2; if (cap_h < ph + 64) cap_h = ph + 64;
+        free_pixels(w);                                      // drop the old buffer
+        if (!alloc_pixels(w, cap_w, cap_h)) {                // oom: report the size anyway
+            w->w = pw; w->h = ph;
+        }
+    }
+    w->point_w = (int)(vf.w + 0.5);                          // points follow the frame
+    w->point_h = (int)(vf.h + 0.5);
+    w->w = pw;
+    w->h = ph;
+    w->traffic_valid = false;                                // layout may have shifted
+
+    // queue one resize event; a pending close keeps its slot
+    if (!w->pending_set || w->pending.kind != UW_EV_CLOSE) {
+        memset(&w->pending, 0, sizeof(w->pending));
+        w->pending.kind = UW_EV_RESIZE;
+        w->pending.w = pw;
+        w->pending.h = ph;
+        w->pending_set = true;
+    }
+}
+
+
 // creates and shows a native window, decorated=false strips system chrome
 UiWindow* ui_window_create(int w, int h, const char* title, bool decorated) {
+    macos_set_process_name(title ? title : "Sinter UI");     // before AppKit reads the executable name
     macos_setup_classes();                                   // build the runtime classes
     if (macos_init_app() < 0) return NULL;                   // need nsapplication running
 
     UiWindow* win = (UiWindow*)calloc(1, sizeof(UiWindow));  // zeroed window struct
     if (!win) return NULL;
 
+    // device pixel density: adopt the main screen's scale early, refined once
+    // the window is on screen (macos_apply_backing_scale after orderFront)
+    double scale = 1.0;
+    id screen = MSG_id0(OBJC_CLS("NSScreen"), OBJC_SEL("mainScreen"));
+    if (screen) {
+        double f = MSG_double0(screen, OBJC_SEL("backingScaleFactor"));
+        if (f > 0.0) scale = f;
+    }
+
     win->decorated     = decorated;                          // remember chrome preference
     win->open          = true;
-    win->backing_scale = 1.0;
-    win->point_w       = w;
+    win->ui_scale      = scale;
+    win->backing_scale = scale;
+    win->point_w       = w;                                  // requested size in points
     win->point_h       = h;
-    win->w             = w;
-    win->h             = h;
+    win->w             = (int)((double)w * scale + 0.5);     // buffer size in device pixels
+    win->h             = (int)((double)h * scale + 0.5);
+    if (win->w <= 0) win->w = 1;
+    if (win->h <= 0) win->h = 1;
 
-    if (!alloc_pixels(win, w, h)) { free(win); return NULL; }  // allocate the bgra buffer
+    if (!alloc_pixels(win, win->w, win->h)) { free(win); return NULL; }  // bgra buffer
 
-    NSInteger style = 0;                                     // borderless by default
+    NSInteger style = 0;                                     // borderless for popups
     if (decorated) {
         style = NS_WIN_STYLE_TITLED                          // normal titlebar
               | NS_WIN_STYLE_CLOSABLE                        // close button
               | NS_WIN_STYLE_MINIATURIZABLE                  // minimize button
               | NS_WIN_STYLE_RESIZABLE;                      // resize handles
+    } else {
+        // custom chrome: a titled window with a hidden, transparent titlebar
+        // and a full-size content view. this keeps every system behavior we
+        // want — native resize edges, the traffic-light buttons, rounded
+        // corners — while we still paint the whole surface ourselves
+        style = NS_WIN_STYLE_TITLED
+              | NS_WIN_STYLE_CLOSABLE
+              | NS_WIN_STYLE_MINIATURIZABLE
+              | NS_WIN_STYLE_RESIZABLE
+              | NS_WIN_STYLE_FULL_SIZE;
     }
 
-    SinterNSRect rect = { 120, 120, (double)w, (double)h };    // initial placement
+    SinterNSRect rect = { 120, 120, (double)w, (double)h };    // initial placement in points
 
     id alloc = MSG_id0((id)g_win_cls, OBJC_SEL("alloc"));
     win->ns_window = MSG_init_window(alloc,
@@ -272,6 +556,12 @@ UiWindow* ui_window_create(int w, int h, const char* title, bool decorated) {
     id ns_title = macos_nsstring_from_utf8(title ? title : "Sinter UI");  // utf-8 -> nsstring
     MSG_void1(win->ns_window, OBJC_SEL("setTitle:"), ns_title);
     MSG_void0(ns_title, OBJC_SEL("release"));
+
+    if (!decorated) {
+        // hide the system title text; our own titlebar paints in its place
+        MSG_void_i(win->ns_window, OBJC_SEL("setTitleVisibility:"), NS_WIN_TITLE_HIDDEN);
+        MSG_void_b(win->ns_window, OBJC_SEL("setTitlebarAppearsTransparent:"), YES);
+    }
 
     id valloc = MSG_id0((id)g_view_cls, OBJC_SEL("alloc"));
     win->ns_view = MSG_init_view(valloc, OBJC_SEL("initWithFrame:"), rect);  // content view
@@ -291,12 +581,17 @@ UiWindow* ui_window_create(int w, int h, const char* title, bool decorated) {
         id gravity = macos_nsstring_from_utf8("resize");     // stretch the image to fill
         MSG_void1(win->ns_layer, OBJC_SEL("setContentsGravity:"), gravity);
         MSG_void0(gravity, OBJC_SEL("release"));
-        MSG_void_d(win->ns_layer, OBJC_SEL("setContentsScale:"), 1.0);  // 1:1 with our pixels
+        MSG_void_d(win->ns_layer, OBJC_SEL("setContentsScale:"), scale);  // 1:1 with device pixels
     }
 
     MSG_void1(win->ns_window, OBJC_SEL("makeKeyAndOrderFront:"), (id)nil);  // show and focus
     id app = MSG_id0(OBJC_CLS("NSApplication"), OBJC_SEL("sharedApplication"));
     MSG_void_b(app, OBJC_SEL("activateIgnoringOtherApps:"), YES);  // bring the app forward
+
+    // the window is on screen now: adopt the real backing scale (it may differ
+    // from the main screen's) and cache the system traffic-light frames
+    macos_apply_backing_scale(win);
+    macos_traffic_cache(win);
 
     return win;
 }
@@ -336,6 +631,7 @@ void ui_window_set_title(UiWindow* w, const char* t) {
     if (!w || !w->ns_window) return;                         // null guard
     id s = macos_nsstring_from_utf8(t ? t : "");             // utf-8 -> nsstring
     MSG_void1(w->ns_window, OBJC_SEL("setTitle:"), s);
+    macos_set_process_name(t);                               // update process fallback if supported
     MSG_void0(s, OBJC_SEL("release"));
 }
 
@@ -365,9 +661,10 @@ void ui_window_resize(UiWindow* w, int nw, int nh) {
     if (!w || nw <= 0 || nh <= 0) return;                    // ignore degenerate sizes
     if (nw == w->w && nh == w->h) return;                    // unchanged
 
+    double s = w->ui_scale > 0.0 ? w->ui_scale : 1.0;        // device pixels per point
     w->w = nw; w->h = nh;                                    // record the new visible size
-    w->point_w = nw;
-    w->point_h = nh;
+    w->point_w = (int)((double)nw / s + 0.5);                // cocoa wants points
+    w->point_h = (int)((double)nh / s + 0.5);
 
     // the buffer already covers the new size: keep it. the presenter emits
     // a cgimage whose bytes-per-row is buf_w * 4, so the painter's row pitch
@@ -380,7 +677,7 @@ void ui_window_resize(UiWindow* w, int nw, int nh) {
     }
 
     if (w->ns_window) {
-        SinterNSRect sz = { 0, 0, (double)nw, (double)nh };    // new content size
+        SinterNSRect sz = { 0, 0, (double)w->point_w, (double)w->point_h };  // points
         MSG_set_size(w->ns_window, OBJC_SEL("setContentSize:"), sz);
     }
 
@@ -520,7 +817,8 @@ void ui_window_set_min_size(UiWindow* w, int min_w, int min_h) {
     w->min_w = min_w;
     w->min_h = min_h;
     if (w->ns_window) {
-        SinterNSRect sz = { 0, 0, (double)min_w, (double)min_h };  // content-size floor
+        double s = w->ui_scale > 0.0 ? w->ui_scale : 1.0;    // device pixels per point
+        SinterNSRect sz = { 0, 0, (double)min_w / s, (double)min_h / s };  // floor in points
         MSG_set_size(w->ns_window, OBJC_SEL("setMinSize:"), sz);
     }
 }
@@ -530,7 +828,23 @@ void ui_window_begin_drag(UiWindow* w) {
     if (!w || !w->ns_window) return;                         // null guard
     id app = MSG_id0(OBJC_CLS("NSApplication"), OBJC_SEL("sharedApplication"));
     id cur = MSG_id0(app, OBJC_SEL("currentEvent"));         // the mouse-down event
-    if (cur) MSG_void1(w->ns_window, OBJC_SEL("performWindowDragWithEvent:"), cur);
+    if (!cur) return;                                        // nothing to anchor the drag
+
+    // presses that land on the system traffic lights belong to the buttons;
+    // starting a window drag here would swallow their click
+    if (!w->traffic_valid) macos_traffic_cache(w);
+    if (w->traffic_valid) {
+        SinterNSPoint loc = ((SinterNSPoint (*)(id, SEL))objc_msgSend)(
+            cur, OBJC_SEL("locationInWindow"));              // window coords, points
+        for (int i = 0; i < 3; i++) {
+            SinterNSRect r = w->traffic[i];
+            if (loc.x >= r.x && loc.x < r.x + r.w &&
+                loc.y >= r.y && loc.y < r.y + r.h)
+                return;                                      // over a traffic-light button
+        }
+    }
+
+    MSG_void1(w->ns_window, OBJC_SEL("performWindowDragWithEvent:"), cur);
 }
 
 // decorated windows have system resize handles; borderless resize comes from the event loop
@@ -571,18 +885,28 @@ UiWindow* ui_window_create_popup(int x, int y, int w, int h, const char* title) 
     UiWindow* win = (UiWindow*)calloc(1, sizeof(UiWindow));  // zeroed window struct
     if (!win) return NULL;
 
+    // device pixel density from the main screen; the caller passes ui pixels
+    double scale = 1.0;
+    id screen = MSG_id0(OBJC_CLS("NSScreen"), OBJC_SEL("mainScreen"));
+    if (screen) {
+        double f = MSG_double0(screen, OBJC_SEL("backingScaleFactor"));
+        if (f > 0.0) scale = f;
+    }
+
     win->decorated     = false;                              // no chrome
     win->is_popup      = true;                               // frameless notification
     win->open          = true;
-    win->backing_scale = 1.0;
-    win->point_w       = w;
-    win->point_h       = h;
-    win->w             = w;
+    win->ui_scale      = scale;
+    win->backing_scale = scale;
+    win->point_w       = (int)((double)w / scale + 0.5);     // requested size in points
+    win->point_h       = (int)((double)h / scale + 0.5);
+    win->w             = w;                                  // buffer in device pixels
     win->h             = h;
 
     if (!alloc_pixels(win, w, h)) { free(win); return NULL; }  // allocate the bgra buffer
 
-    SinterNSRect rect = { (double)x, (double)y, (double)w, (double)h };  // requested placement
+    SinterNSRect rect = { (double)x / scale, (double)y / scale,
+                          (double)w / scale, (double)h / scale };  // requested placement, points
     id alloc = MSG_id0((id)g_win_cls, OBJC_SEL("alloc"));
     win->ns_window = MSG_init_window(alloc,
         OBJC_SEL("initWithContentRect:styleMask:backing:defer:"),
@@ -617,7 +941,7 @@ UiWindow* ui_window_create_popup(int x, int y, int w, int h, const char* title) 
         id gravity = macos_nsstring_from_utf8("resize");     // stretch to fill
         MSG_void1(win->ns_layer, OBJC_SEL("setContentsGravity:"), gravity);
         MSG_void0(gravity, OBJC_SEL("release"));
-        MSG_void_d(win->ns_layer, OBJC_SEL("setContentsScale:"), 1.0);  // 1:1 with our pixels
+        MSG_void_d(win->ns_layer, OBJC_SEL("setContentsScale:"), scale);  // 1:1 with device pixels
         MSG_void_b(win->ns_layer, OBJC_SEL("setOpaque:"), NO);   // layer keeps alpha
 
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();  // transparent layer background
@@ -640,13 +964,16 @@ UiWindow* ui_window_create_popup(int x, int y, int w, int h, const char* title) 
 // moves a window to an absolute screen position
 void ui_window_move(UiWindow* w, int x, int y) {
     if (!w || !w->ns_window) return;                         // null guard
-    SinterNSRect pt = { (double)x, (double)y, 0, 0 };          // top-left point in screen coords
+    double s = w->ui_scale > 0.0 ? w->ui_scale : 1.0;        // device pixels per point
+    SinterNSRect pt = { (double)x / s, (double)y / s, 0, 0 };  // top-left point in screen coords
     MSG_set_point(w->ns_window, OBJC_SEL("setFrameTopLeftPoint:"), pt);
 }
 
 // returns the monitor work area the window sits on
 void ui_window_work_area(UiWindow* w, int* ox, int* oy, int* ow, int* oh) {
-    (void)w;                                                 // the query is screen-wide, not window-wide
+    // the answer is reported in ui pixels: cocoa points scaled by the density
+    // the caller works in, so notification geometry stays consistent
+    double s = (w && w->ui_scale > 0.0) ? w->ui_scale : 1.0;
     id screen = MSG_id0(OBJC_CLS("NSScreen"), OBJC_SEL("mainScreen"));  // primary screen
     if (screen) {
         SinterNSRect f;                                        // visible frame
@@ -665,14 +992,14 @@ void ui_window_work_area(UiWindow* w, int* ox, int* oy, int* ow, int* oh) {
         full = ((SinterNSRect (*)(id, SEL))objc_msgSend)(screen,
             OBJC_SEL("frame"));
 #endif
-        int screen_h = (int)full.h;                          // nsscreen origin is bottom-left
-        *ox = (int)f.x;                                      // left edge of the work area
-        *oy = screen_h - (int)(f.y + f.h);                   // flip to top-left origin
-        *ow = (int)f.w;                                      // work area width
-        *oh = (int)f.h;                                      // work area height
+        int screen_h = (int)(full.h * s + 0.5);              // nsscreen origin is bottom-left
+        *ox = (int)(f.x * s + 0.5);                          // left edge of the work area
+        *oy = screen_h - (int)((f.y + f.h) * s + 0.5);       // flip to top-left origin
+        *ow = (int)(f.w * s + 0.5);                          // work area width
+        *oh = (int)(f.h * s + 0.5);                          // work area height
         return;
     }
-    // fallback: use the raw display bounds
+    // fallback: use the raw display bounds (already device pixels)
     CGRect b = CGDisplayBounds(CGMainDisplayID());           // main display rect
     *ox = (int)b.origin.x;
     *oy = (int)b.origin.y;
@@ -695,7 +1022,8 @@ void ui_window_toggle_fullscreen(UiWindow* w) {
     if (!w || !w->ns_window) return;                     // null guard
     // appkit animates the transition itself and runs the standard fullscreen machinery
     MSG_void1(w->ns_window, OBJC_SEL("toggleFullScreen:"), (id)nil);
-    w->fullscreen = !w->fullscreen;
+    // fullscreen is updated from NSWindow.styleMask in the resize delegate;
+    // do not flip it optimistically before AppKit completes the transition.
 }
 
 // true when the window is currently fullscreen

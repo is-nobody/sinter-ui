@@ -964,7 +964,7 @@ static void render_frame_impl(UiContext* ctx, bool dialog_on_top, int stride) {
     ui_painter_clear(UI_C_BG);                                  // streaming full-surface clear
     ui_render_titlebar(ctx);                                    // sets ctx->title_end_x
 
-    int top = ctx->custom_chrome ? UI_ZPX(UI_TITLEBAR_H) : 0;           // top edge of the widget tree
+    int top = ui_titlebar_visible(ctx) ? UI_ZPX(UI_TITLEBAR_H) : 0;           // top edge of the widget tree
 
     if (ctx->root) {
         if (top > 0) {                                          // keep the tree out of chrome
@@ -1021,7 +1021,7 @@ void ui_render_frame_damage(UiContext* ctx, const DamageRect* rects, int n) {
 
     for (int i = 0; i < n; i++) {                               // one pass per damage rect
         const DamageRect* d = &rects[i];                        // current damage rect
-        if (ctx->custom_chrome && d->y < UI_ZPX(UI_TITLEBAR_H)) tb_damaged = true;
+        if (ui_titlebar_visible(ctx) && d->y < UI_ZPX(UI_TITLEBAR_H)) tb_damaged = true;
         ui_painter_push_clip(d->x, d->y, d->w, d->h);           // restrict writes to this rect
         if (d->x == 0 && d->y == 0 &&
             d->w >= ctx->win_w && d->h >= ctx->win_h) {
@@ -1030,7 +1030,7 @@ void ui_render_frame_damage(UiContext* ctx, const DamageRect* rects, int n) {
             ui_painter_fill_rect(d->x, d->y, d->w, d->h, UI_C_BG);  // partial: regular blend
         }
         if (ctx->root) {
-            if (ctx->custom_chrome) {                           // keep the tree out of the titlebar
+            if (ui_titlebar_visible(ctx)) {                      // keep the tree out of the titlebar
                 ui_painter_push_clip(0, UI_ZPX(UI_TITLEBAR_H),
                                      ctx->win_w, ctx->win_h - UI_ZPX(UI_TITLEBAR_H));
                 draw_widget(ctx, ctx->root, d);
