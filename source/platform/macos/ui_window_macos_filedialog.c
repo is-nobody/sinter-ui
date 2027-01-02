@@ -30,11 +30,17 @@ static char* panel_result_path(id panel) {
     return strdup(buf);                                   // caller owns the utf-8 copy
 }
 
-// builds an NSArray of extension strings from every filter entry
+// builds an NSArray of extension strings from every filter entry.
+// returns nil (no restriction) when a filter allows every file ("*" or "*.*")
+// or when no usable extension is present, so the panel never ends up with an
+// empty allow-list that hides every file
 static id make_allowed_types_from_filters(const UiFileFilter* filters) {
     if (!filters || !filters[0].name) return NULL;        // no filters: nothing to build
     id array = MSG_id0(OBJC_CLS("NSMutableArray"), OBJC_SEL("array"));
     if (!array) return NULL;                              // oom: bail out
+
+    bool any_file = false;                                // a wildcard glob allows every file
+    int  added    = 0;                                    // extensions actually appended
 
     for (int i = 0; filters[i].name; i++) {               // one filter entry per iteration
         const char* p = filters[i].pattern;               // semicolon-separated glob list
@@ -42,7 +48,10 @@ static id make_allowed_types_from_filters(const UiFileFilter* filters) {
         while (*p) {                                      // walk each glob
             const char* end = strchr(p, ';');             // find the next separator
             int len = end ? (int)(end - p) : (int)strlen(p);
-            if (len > 2 && p[0] == '*' && p[1] == '.') {  // only "*.ext" globs are usable
+            if ((len == 1 && p[0] == '*') ||
+                (len == 3 && p[0] == '*' && p[1] == '.' && p[2] == '*')) {
+                any_file = true;                          // "*" or "*.*": no extension filter
+            } else if (len > 2 && p[0] == '*' && p[1] == '.') {  // only "*.ext" globs are usable
                 char ext[64];                             // bare extension, no "*."
                 int n = len - 2;                          // length after stripping "*."
                 if (n > (int)sizeof(ext) - 1) n = (int)sizeof(ext) - 1;
@@ -52,12 +61,14 @@ static id make_allowed_types_from_filters(const UiFileFilter* filters) {
                 if (s) {                                  // wrap succeeded
                     MSG_void1(array, OBJC_SEL("addObject:"), s);  // append to the array
                     MSG_void0(s, OBJC_SEL("release"));            // release our ref
+                    added++;
                 }
             }
             p = end ? end + 1 : p + len;                  // advance past this glob
         }
     }
-    return array;                                         // caller releases the array
+    if (any_file || added == 0) return NULL;              // no restriction
+    return array;                                         // caller does not own it (autoreleased)
 }
 
 // points a panel at the caller's default path, if any
@@ -79,6 +90,12 @@ static void apply_title(id panel, const char* title) {
     MSG_void0(t, OBJC_SEL("release"));                    // release our ref
 }
 
+// brings the app forward so the panel is not hidden behind other windows
+static void activate_app(void) {
+    id app = MSG_id0(OBJC_CLS("NSApplication"), OBJC_SEL("sharedApplication"));
+    if (app) MSG_void_b(app, OBJC_SEL("activateIgnoringOtherApps:"), YES);
+}
+
 // shows the native "open file" panel and returns the picked utf-8 path
 char* ui_window_open_file(UiWindow* w, const char* title,
                           const char* default_path,
@@ -96,8 +113,9 @@ char* ui_window_open_file(UiWindow* w, const char* title,
     apply_default_path(panel, default_path);              // optional starting directory
 
     id types = make_allowed_types_from_filters(filters);  // optional extension filter
-    if (types) MSG_void1(panel, OBJC_SEL("setAllowedFileTypes:"), types);
+    MSG_void1(panel, OBJC_SEL("setAllowedFileTypes:"), types);  // nil clears a previous filter
 
+    activate_app();                                       // show above other windows
     NSInteger resp = MSG_int0(panel, OBJC_SEL("runModal"));  // run the modal picker
     if (resp != 1) return NULL;                           // NSModalResponseOK == 1
     return panel_result_path(panel);                      // extract the picked path
@@ -117,7 +135,9 @@ char* ui_window_open_folder(UiWindow* w, const char* title,
 
     apply_title(panel, title);                            // optional dialog caption
     apply_default_path(panel, default_path);              // optional starting directory
+    MSG_void1(panel, OBJC_SEL("setAllowedFileTypes:"), nil);  // folders ignore file filters; clear any earlier one
 
+    activate_app();                                       // show above other windows
     NSInteger resp = MSG_int0(panel, OBJC_SEL("runModal"));  // run the modal picker
     if (resp != 1) return NULL;                           // NSModalResponseOK == 1
     return panel_result_path(panel);                      // extract the picked path
@@ -160,8 +180,9 @@ char* ui_window_save_file(UiWindow* w, const char* title,
     }
 
     id types = make_allowed_types_from_filters(filters);  // optional extension filter
-    if (types) MSG_void1(panel, OBJC_SEL("setAllowedFileTypes:"), types);
+    MSG_void1(panel, OBJC_SEL("setAllowedFileTypes:"), types);  // nil clears a previous filter
 
+    activate_app();                                       // show above other windows
     NSInteger resp = MSG_int0(panel, OBJC_SEL("runModal"));  // run the modal picker
     if (resp != 1) return NULL;                           // NSModalResponseOK == 1
     return panel_result_path(panel);                      // extract the picked path
